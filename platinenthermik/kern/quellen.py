@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import werkstoffe as ws
 from .ausrichten import Ausrichtung, paare_nach_namen
 from .modell import Teil, _metallisch, teil_unter
 
@@ -79,6 +80,21 @@ def _oberste_zelle(netz, x, y, seite, nur_platine=False):
     return np.where(ok.any(1), aus, -1)
 
 
+def _darunter(teile, kk) -> list:
+    """Bauteile, auf denen ein Kühlkörper aufliegt. Kleinteile, die ihn nur am Rand berühren, zählen nicht."""
+    a, b = kk.kasten
+    aus = []
+    for i, t in enumerate(teile):
+        if t.art != "bauteil" or not t.aktiv:
+            continue
+        c, d = t.kasten
+        ueber = np.minimum(b, d) - np.maximum(a, c)
+        if (ueber[:2] > 0).all() and ueber[2] > -0.6:
+            aus.append((float(ueber[0] * ueber[1]), i))
+    gross = max((f for f, _ in aus), default=0.0)
+    return [i for f, i in aus if f > 0.15 * gross]
+
+
 def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch=None, melde=None) -> Abgleich:
     """netz: Wärmenetz im Zustand der Aufnahme. gesamt: bekannte Gesamtleistung [W] oder None. fest: bekannte Leistungen {Teil.nr: W}."""
     from scipy.optimize import nnls
@@ -95,7 +111,7 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
     zeilen, ziel, gew = [], [], []                          # je Messung: (Zellen), Temperatur, Gewicht
     kaesten = [(n, *t.kasten) for n, t in enumerate(teile) if t.art == "bauteil" and t.aktiv]
     nah = np.zeros(len(frei), bool)
-    for _, c, d in kaesten:
+    for c, d in [(c, d) for _, c, d in kaesten] + [t.kasten for t in teile if t.art == "kuehlkoerper" and t.aktiv]:
         nah |= ((frei > c[:2] - 0.8) & (frei < d[:2] + 0.8)).all(1)
     t_frei = lage.temperatur(bild, frei)
     z_frei = _oberste_zelle(netz, frei[:, 0] * 1e-3, frei[:, 1] * 1e-3, seite, True)
@@ -131,6 +147,24 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
         waermer = len(um) > 3 and float(np.percentile(tb[ok], 80)) - float(np.median(um)) > max(0.035 * spanne, 0.7)
         if waermer or t.nr in mit_marke or (fest and t.nr in fest):
             quellen.append(n)
+    # Kühlkörper verdecken ihre Wärmequelle: Ihre Temperatur zählt als Messwert, geheizt wird in den Bauteilen darunter
+    for n, t in enumerate(teile):
+        if t.art != "kuehlkoerper" or not t.aktiv:
+            continue
+        c, d = t.kasten
+        qx, qy = np.meshgrid(np.linspace(c[0], d[0], 11)[1:-1], np.linspace(c[1], d[1], 11)[1:-1])
+        q = np.stack([qx.ravel(), qy.ravel()], 1)
+        tb, zb = lage.temperatur(bild, q), _oberste_zelle(netz, q[:, 0] * 1e-3, q[:, 1] * 1e-3, seite)
+        ok = np.isfinite(tb) & (zb >= 0)
+        ok[ok] &= netz.teil[zb[ok]] == n
+        if ok.sum() < 4:
+            continue
+        w = ws.ALLE.get(t.werkstoff)
+        if w is None or w.eps > 0.5 or t.nr in mit_marke:        # blankes Metall spiegelt
+            zeilen.append(zb[ok])
+            ziel.append(float(np.mean(tb[ok])))
+            gew.append((zahl_frei * 0.25) ** 0.5)
+        quellen.extend(i for i in _darunter(teile, t) if i not in quellen)
     marken = []
     for m in bild.marken:
         p = lage.auf_platine([bild.ort(m)])[0]

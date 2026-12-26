@@ -44,8 +44,8 @@ def norm(t: str) -> str:
 def paare_nach_namen(marken, teile):
     """Messpunkte, deren Name zu einem Bauteil passt: Liste (Marke, Teil)."""
     nach = {}
-    for t in teile:
-        if t.art == "bauteil":
+    for t in sorted(teile, key=lambda t: t.art != "bauteil"):          # Bauteile gehen vor
+        if t.art in ("bauteil", "kuehlkoerper"):
             nach.setdefault(norm(t.name), t)
     aus = []
     for m in marken:

@@ -16,7 +16,7 @@ from .step_lader import Rohmodell, oeffnen, speichern
 from .umgebung import Umgebung
 
 ENDUNG = ".thermik"
-FORMAT = 1
+FORMAT = 2                                   # 2: Kühlkörper oder Gehäuse in der Datei der Platine markiert, sonst wird weiter 1 geschrieben
 
 
 class ProjektFehler(Exception):
@@ -76,7 +76,7 @@ def _teil_dict(t: modell.Teil) -> dict:
 
 def sichern(p: Projekt, pfad: str):
     """Schreibt erst neben die Datei und tauscht dann, damit bei einem Fehler das alte Projekt erhalten bleibt."""
-    d = dict(format=FORMAT, programm="Platinen-Thermik-MK1", aufbau=asdict(p.aufbau), umgebung=p.umgebung.als_dict(), messung=p.messung.als_dict(),
+    d = dict(format=FORMAT if any(e.aus_platine for e in p.anbau) else 1, programm="Platinen-Thermik-MK1", aufbau=asdict(p.aufbau), umgebung=p.umgebung.als_dict(), messung=p.messung.als_dict(),
              messung_mit_kk=p.messung_mit_kk, leistung=p.leistung.als_dict(), ecken=None if p.ecken is None else np.asarray(p.ecken).tolist(), seite=p.seite,
              gesamt=p.gesamt, h_faktor=p.h_faktor, eigene={k: v.als_dict() for k, v in p.eigene.items()}, fuehler=[f.als_dict() for f in p.fuehler], dauer=p.dauer,
              betriebswarm=p.betriebswarm, genauigkeit=p.genauigkeit, stroemung=p.stroemung, einfuhren=[], zusatz=[_teil_dict(t) for t in p.zusatz], bild=None)
@@ -84,13 +84,16 @@ def sichern(p: Projekt, pfad: str):
     try:
         with zipfile.ZipFile(neben, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z, tempfile.TemporaryDirectory(prefix="platinenthermik_") as ordner:
             for n, e in enumerate(([p.platine] if p.platine else []) + p.anbau):
-                netz = os.path.join(ordner, f"{n}.npz")
-                speichern(e.roh, netz)
-                z.write(netz, f"netze/{n}.npz", zipfile.ZIP_DEFLATED)
+                if not e.aus_platine:                                 # markierte Teile stecken schon im Netz der Platine
+                    netz = os.path.join(ordner, f"{n}.npz")
+                    speichern(e.roh, netz)
+                    z.write(netz, f"netze/{n}.npz", zipfile.ZIP_DEFLATED)
                 if e.inhalt:
                     z.writestr(f"step/{n}_{e.roh.datei}", e.inhalt)
                 d["einfuhren"].append(dict(datei=e.roh.datei, art=e.art, basis=e.basis.tolist(), versatz=e.versatz.tolist(), drehung=e.drehung.tolist(),
-                                           kontakt=e.kontakt, teile=[_teil_dict(t) for t in e.teile]))
+                                           kontakt=e.kontakt, teile=[_teil_dict(t) for t in e.teile],
+                                           markiert=[t.nummern.tolist() for t in e.teile] if e.aus_platine else None,
+                                           schicht=e.teile[0].nummern.tolist() if e.art == "platine" else None))
             for n, t in enumerate(p.zusatz):
                 np.savez(os.path.join(ordner, "z.npz"), dreiecke=t.dreiecke, volumen=t.volumen, farben=t.farben, koerper=t.koerper)
                 z.write(os.path.join(ordner, "z.npz"), f"zusatz/{n}.npz")
@@ -136,18 +139,22 @@ def _laden(pfad) -> Projekt:
                 f.write(z.read(name))
             return ziel
         for n, q in enumerate(d["einfuhren"]):
-            roh: Rohmodell = oeffnen(npz(f"netze/{n}.npz"), q["datei"])
-            if q["art"] == "platine":
-                e = modell.platine_einfuegen(roh)
+            if q.get("markiert"):
+                e = modell.herausloesen(p.platine, np.concatenate(q["markiert"]), q["art"], q["teile"][0]["name"])
+                roh, e.vorher = p.platine.roh, []
             else:
-                e, _ = modell.teil_einfuegen(roh, q["art"], p.platine)
-            e.basis, e._lokal = np.array(q["basis"]), []
+                roh: Rohmodell = oeffnen(npz(f"netze/{n}.npz"), q["datei"])
+                if q["art"] == "platine":
+                    ohne = [k for u in d["einfuhren"] for m in u.get("markiert") or () for k in m]
+                    e = modell.platine_einfuegen(roh, ohne, np.array(q["basis"]), q.get("schicht"))
+                else:
+                    e, _ = modell.teil_einfuegen(roh, q["art"], p.platine)
             if len(e.teile) != len(q["teile"]):
                 raise ValueError("Teile")
-            frisch = modell.platine_einfuegen(roh) if q["art"] == "platine" else None
-            if frisch is None:
-                for t, r in zip(e.teile, roh.teile):
-                    t.dreiecke = roh.auswahl(r.koerper)[0].astype(np.float64)
+            if q["art"] != "platine":
+                e.basis, e._lokal = np.array(q["basis"]), []
+                for t in e.teile:
+                    t.dreiecke = roh.auswahl(t.nummern)[0].astype(np.float64)
                 e.versatz, e.drehung, e.kontakt = np.array(q["versatz"]), np.array(q["drehung"]), q["kontakt"]
                 e.stellen()
             for t, u in zip(e.teile, q["teile"]):

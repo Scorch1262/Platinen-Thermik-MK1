@@ -4,10 +4,11 @@ from __future__ import annotations
 import os
 import re
 import traceback
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtGui import QCursor, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QProgressDialog,
                                QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
@@ -329,6 +330,12 @@ class Hauptfenster(QMainWindow):
         a.clicked.connect(lambda: self.step_waehlen("kuehlkoerper"))
         b.clicked.connect(lambda: self.step_waehlen("gehaeuse"))
         k.dazu(reihe((a, 1), (b, 1)))
+        self.b_markieren = QPushButton("Kühlkörper in der Platine markieren")
+        self.b_markieren.setCheckable(True)
+        self.b_markieren.setToolTip("Für Kühlkörper, die schon in der STEP-Datei der Platine stecken: Knopf drücken und sie danach in der 3D-Ansicht anklicken")
+        self.b_markieren.toggled.connect(self._markiermodus)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, lambda: self.b_markieren.setChecked(False))
+        k.dazu(self.b_markieren)
         self.anbau_liste = QListWidget()
         self.anbau_liste.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.anbau_liste.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -368,6 +375,10 @@ class Hauptfenster(QMainWindow):
         self.a_weg.setObjectName("Gefahr")
         self.a_weg.clicked.connect(self._anbau_weg)
         g.addLayout(reihe(text("Drehung", umbruch=False), (self.a_winkel, 1), self.a_weg), 5, 0, 1, 3)
+        self.a_aktiv = QCheckBox("mitrechnen")
+        self.a_aktiv.setToolTip("Ausschalten, um zu sehen, wie warm die Platine ohne dieses Teil wird")
+        self.a_aktiv.toggled.connect(self._anbau_aktiv)
+        g.addWidget(self.a_aktiv, 6, 0, 1, 3)
         k.dazu(self.anbau_kasten)
         self.innen = Auswahl([("Luft", "luft"), ("Vergussmasse (Epoxid)", "Vergussmasse (Epoxid)"),
                               ("Vergussmasse wärmeleitend", "Vergussmasse wärmeleitend (2 W/mK)"), ("Schaumstoff", "Schaumstoff"), ("Vakuum", "vakuum")])
@@ -543,6 +554,7 @@ class Hauptfenster(QMainWindow):
         q.addWidget(self.z_gehaeuse)
         self.ansicht = Ansicht3D()
         self.ansicht.setMinimumHeight(260)
+        self.klick = None                                    # (Teilenummer, Ort) des letzten Klicks
         self.ansicht.geklickt.connect(self._geklickt)
         self.ansicht.zeit_geaendert.connect(self._zeit_laeuft)
         q.addWidget(self.ansicht, 1)
@@ -622,6 +634,7 @@ class Hauptfenster(QMainWindow):
         self.tabelle = Bauteiltabelle()
         self.tabelle.geaendert.connect(self._tabelle_geaendert)
         self.tabelle.gewaehlt.connect(self._teil_gewaehlt)
+        self.tabelle.art.connect(self._tabelle_art)
         self.reiter.addTab(self.tabelle, "Bauteile")
         self.reiter.currentChanged.connect(self._reiter)
         return w
@@ -648,19 +661,23 @@ class Hauptfenster(QMainWindow):
         k = self.k_wahl = Karte("Auswahl")
         self.w_name = k.dazu(text("", "Wert"))
         g = self._raster()
+        self.w_art = Auswahl([(modell.ARTEN[q], q) for q in ("bauteil", "kuehlkoerper", "gehaeuse")])
+        self.w_art.setToolTip("Als was dieses Teil der Platinen-Datei gerechnet wird")
+        self.w_art.activated.connect(self._art_gewaehlt)
+        self.w_art_name = self._feld(g, 0, "Art", self.w_art)
         self.w_leistung = Regler(0, 100000, 0, 3, "W")
         self.w_leistung.setSingleStep(0.1)
-        self._feld(g, 0, "Verlustleistung", self.w_leistung)
+        self._feld(g, 1, "Verlustleistung", self.w_leistung)
         self.w_stoff = Auswahl()
-        self._feld(g, 1, "Material", self.w_stoff)
+        self._feld(g, 2, "Material", self.w_stoff)
         self.w_anb = Auswahl(ws.ANBINDUNG)
-        self.w_anb_name = self._feld(g, 2, "Anbindung", self.w_anb)
+        self.w_anb_name = self._feld(g, 3, "Anbindung", self.w_anb)
         self.w_vias = QSpinBox()
         self.w_vias.setRange(0, 500)
         self.w_vias.setSpecialValueText("keine")
-        self.w_vias_name = self._feld(g, 3, "Thermovias", self.w_vias)
+        self.w_vias_name = self._feld(g, 4, "Thermovias", self.w_vias)
         self.w_grenze = Regler(0, 1000, 125, 0, "°C")
-        self._feld(g, 4, "Zulässig bis", self.w_grenze)
+        self._feld(g, 5, "Zulässig bis", self.w_grenze)
         k.dazu(g)
         self.w_temp = k.dazu(text(""))
         self.w_leistung.valueChanged.connect(self._auswahl_geaendert)
@@ -754,7 +771,7 @@ class Hauptfenster(QMainWindow):
             cu = any(t.art == "kupfer" for t in p.teile)
             self.masse.setText(f"{z(b[0] - a[0], 1)} × {z(b[1] - a[1], 1)} × {z(b[2] - a[2], 2)} mm, {n} Bauteile" + (", Leiterbahnen vorhanden" if cu else ""))
         self.masse.setVisible(bool(p))
-        for w in (self.b_start, self.b_ermitteln, self.k_setzen, self.b_koord):
+        for w in (self.b_start, self.b_ermitteln, self.k_setzen, self.b_koord, self.b_markieren):
             w.setEnabled(bool(p) and self.arbeit is None)
         self.lagen_grau()
 
@@ -811,8 +828,8 @@ class Hauptfenster(QMainWindow):
         self.anbau_teile = []
         for e in self.p.anbau:
             for t in e.teile:
-                q = QListWidgetItem(f"{t.name}   ·   {t.werkstoff}")
-                q.setToolTip(f"{modell.ARTEN[e.art]} aus {e.roh.datei}")
+                q = QListWidgetItem(f"{t.name}   ·   {t.werkstoff}" if t.aktiv else f"{t.name}   ·   wird nicht mitgerechnet")
+                q.setToolTip(f"{modell.ARTEN[e.art]}, markiert in {e.roh.datei}" if e.aus_platine else f"{modell.ARTEN[e.art]} aus {e.roh.datei}")
                 self.anbau_liste.addItem(q)
                 self.anbau_teile.append((e, t))
         n = len(self.anbau_teile)
@@ -869,6 +886,9 @@ class Hauptfenster(QMainWindow):
         for q, x in zip(self.a_ort, e.versatz):
             q.setValue(float(x))
         self.a_winkel.setValue(float(e.drehung[2]))
+        self.a_weg.setText("Wieder Bauteil" if e.aus_platine else "Entfernen")
+        self.a_weg.setToolTip("Hebt die Markierung auf, das Teil zählt wieder zur Bestückung" if e.aus_platine else "")
+        self.a_aktiv.setChecked(t.aktiv)
         self._sperre -= 1
         if zeile is not None and t.nr != self.wahl:
             self._teil_gewaehlt(t.nr, von_liste=True)
@@ -1050,12 +1070,12 @@ class Hauptfenster(QMainWindow):
                 aus.append((roh, inhalt))
             if art == "platine":
                 a.melde(0.92, "Platine und Bauteile werden zugeordnet")
-                e = modell.platine_einfuegen(aus[0][0])
+                e, kk = modell.platine_mit_kuehlkoerpern(aus[0][0])
                 e.inhalt = aus[0][1]
                 vorrat = {}
                 a.melde(0.95, "3D-Ansicht wird vorbereitet")
-                vorbereiten(e.teile, vorrat)
-                return art, [e], vorrat
+                vorbereiten([*e.teile, *(t for q in kk for t in q.teile)], vorrat)
+                return art, [e, *kk], vorrat
             liste = []
             for roh, inhalt in aus:
                 e, passt = modell.teil_einfuegen(roh, art, self.p.platine)
@@ -1067,8 +1087,10 @@ class Hauptfenster(QMainWindow):
     def _step_fertig(self, r, danach):
         art, liste, vorrat = r
         if art == "platine":
-            self.p.platine, self.p.anbau, self.p.zusatz, self.p.fuehler = liste[0], [], [], []
+            self.p.platine, self.p.anbau, self.p.zusatz, self.p.fuehler = liste[0], liste[1:], [], []
             self.p.ecken = None
+            self.p.messung_mit_kk = len(liste) > 1
+            self.b_markieren.setChecked(False)
             self.ansicht.vorrat = vorrat
             self.wahl = None
             self._abgleich_weg()
@@ -1076,7 +1098,8 @@ class Hauptfenster(QMainWindow):
             if self.p.bild:
                 self.ausrichten_auto(False)
             n = sum(t.art == "bauteil" for t in liste[0].teile)
-            self.status.setText(f"Platine erkannt, {n} Bauteile zugeordnet" + _ersatzhinweis(liste[0].roh))
+            self.status.setText(f"Platine erkannt, {n} Bauteile zugeordnet" + (
+                f", am Namen als Kühlkörper erkannt: {', '.join(e.teile[0].name for e in liste[1:4])}{' …' if len(liste) > 4 else ''}" if len(liste) > 1 else "") + _ersatzhinweis(liste[0].roh))
         else:
             for e, passt in liste:
                 self.p.anbau.append(e)
@@ -1323,12 +1346,165 @@ class Hauptfenster(QMainWindow):
 
     def _anbau_weg(self):
         e, _ = self._anbau_aktuell()
-        if e is not None:
+        if e is not None and e.aus_platine:
+            self._umordnen([e])
+        elif e is not None:
             self.p.anbau.remove(e)
             self.wahl = None
             self._modell_neu(True)
             self._alles_zeigen()
             self._geaendert()
+
+    def _anbau_aktiv(self, an):
+        e, t = self._anbau_aktuell()
+        if self._sperre or e is None:
+            return
+        t.aktiv = an
+        self._modell_neu()
+        self._anbau_zeigen()
+        self.tabelle.setze(self.p, self.erg)
+        self._geaendert()
+
+    # =================================================================== Kühlkörper in der Datei der Platine markieren
+    def _markierung(self, nr):
+        """Der in der Platinen-Datei markierte Kühlkörper oder das Gehäuse mit dieser Teilenummer."""
+        return next((e for e in self.p.anbau if e.aus_platine and any(t.nr == nr for t in e.teile)), None)
+
+    def _markiermodus(self, an):
+        if an:
+            self.k_setzen.setChecked(False)
+            self.a_klick.setChecked(False)
+            self.reiter.setCurrentIndex(0)
+            self.status.setText("Kühlkörper in der 3D-Ansicht anklicken, auch mehrere nacheinander. Esc oder der Knopf links beendet das Markieren.")
+
+    def _moeglichkeiten(self, t, ort) -> list:
+        """Was mit einem Klick gemeint sein kann: (Beschriftung, Körpernummern, bestehende Markierung oder None)"""
+        def mass(a, b):
+            return " × ".join(z(q, 0 if q >= 9.95 else 1) for q in sorted(b - a, reverse=True)) + " mm"
+        k = modell.koerper_an(t, ort) if ort is not None else int(t.nummern[np.argmax(t.volumen)])
+        i = int(np.nonzero(t.nummern == k)[0][0])
+        q = t.dreiecke[t.koerper == i].reshape(-1, 3)
+        lo, hi = q.min(0), q.max(0)
+        aus = []
+        if t.art == "bauteil":
+            aus.append((f"Ganzes Teil „{t.name}“ ({len(t.nummern)} Körper, {mass(*t.kasten)})" if len(t.nummern) > 1 else f"„{t.name}“ ({mass(lo, hi)})", t.nummern, None))
+        g = modell.gleichfarbig(t, k)
+        if t.art == "bauteil" and 1 < len(g) < len(t.nummern):
+            w = t.dreiecke[np.isin(t.koerper, np.nonzero(np.isin(t.nummern, g))[0])].reshape(-1, 3)
+            aus.append((f"Alle Körper in dieser Farbe ({len(g)} Körper, {mass(w.min(0), w.max(0))})", g, None))
+        if len(t.nummern) > 1 or t.art == "platine":
+            aus.append((f"Nur der angeklickte Körper ({mass(lo, hi)})", np.array([k]), None))
+        for e in self.p.anbau:                                        # Rippen und Grundplatte sind oft einzelne Körper
+            if e.aus_platine and e.art == "kuehlkoerper":
+                c, d = e.kasten
+                if (np.maximum(lo, c) - np.minimum(hi, d) < 0.1).all():
+                    aus.append((f"Angeklickten Körper zu „{e.teile[0].name}“ dazunehmen", np.array([k]), e))
+        return aus
+
+    def _fragen(self, moegl, art):
+        """Menü am Mauszeiger, wenn der Klick mehrdeutig ist."""
+        if len(moegl) < 2:
+            return moegl[0] if moegl else None
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        m.addAction(f"Als {modell.ARTEN[art]} markieren:").setEnabled(False)
+        m.addSeparator()
+        k = {m.addAction(q[0]): q for q in moegl}
+        return k.get(m.exec(QCursor.pos()))
+
+    def _markieren(self, t, ort, art="kuehlkoerper"):
+        q = self._fragen(self._moeglichkeiten(t, ort), art)
+        if q is not None:
+            self._umordnen([q[2]] if q[2] else [], q[1], art)
+
+    def _art_gewaehlt(self, *_):
+        i, art = self._stelle(self.wahl) if self.wahl is not None else None, self.w_art.currentData()
+        if self._sperre or i is None:
+            return
+        t, e = self.p.teile[i], self._markierung(self.wahl)
+        if art != t.art and e is not None:
+            self._umordnen([e], None if art == "bauteil" else t.nummern, art)
+        elif art != t.art:
+            self._markieren(t, self.klick[1] if self.klick and self.klick[0] == t.nr else None, art)
+        self._auswahl_zeigen()                                        # bei „Abbrechen“ im Menü zurück auf die alte Art
+
+    def _tabelle_art(self, nr, art):
+        """Aus der Tabelle: ein oder mehrere Teile, die zusammen ein Kühlkörper oder Gehäuse werden, oder wieder Bauteile."""
+        weg = [e for e in (self._markierung(q) for q in nr) if e is not None]
+        frei = [t.nummern for t in self.p.platine.teile if t.nr in nr and t.art == "bauteil"]
+        if art == "bauteil":
+            if weg:
+                self._umordnen(weg)
+        elif frei or weg:
+            self._umordnen(weg, np.concatenate([*frei, *(e.teile[0].nummern for e in weg)]), art)
+
+    def _umordnen(self, weg, nummern=None, art="kuehlkoerper"):
+        """Hebt die Markierungen ``weg`` auf und markiert die Körper ``nummern``. Alle anderen Eingaben bleiben erhalten."""
+        p, alt = self.p, self.p.platine
+        if self.arbeit or alt is None:
+            return
+        bleibt = [e for e in p.anbau if e not in weg]
+        erste = nummern is not None and art == "kuehlkoerper" and not any(e.art == "kuehlkoerper" for e in p.anbau)
+        vorlagen = [t for e in weg for t in e.vorher]
+        # Messpunkte hängen an Körpern der Datei und wandern mit ihnen
+        nach = {t.nr: t for e in (alt, *(e for e in p.anbau if e.aus_platine)) for t in e.teile}
+        haengt = [(f, modell.koerper_an(nach[f.teil], f.ort)) for f in p.fuehler if f.teil in nach]
+
+        def aufgabe(a):
+            a.melde(0.1, "Bauteile werden neu zugeordnet")
+            dazu = [] if nummern is None else [np.unique(np.concatenate([np.asarray(nummern), *(e.teile[0].nummern for e in weg)]))]
+            ohne = np.concatenate([np.zeros(0, np.int64), *(t.nummern for e in bleibt if e.aus_platine for t in e.teile), *dazu])
+            platine, e = modell.neu_ordnen(alt, ohne, vorlagen), None
+            platine.inhalt = alt.inhalt
+            if dazu:
+                name = max((q.teile[0] for q in weg), key=lambda t: t.volumen.sum()).name if weg else ""
+                e = modell.herausloesen(alt, dazu[0], art, name)
+                e.vorher += vorlagen
+                belegt, n, i = {t.name for q in bleibt for t in q.teile}, e.teile[0].name, 2
+                while e.teile[0].name in belegt:
+                    e.teile[0].name, i = f"{n} ({i})", i + 1
+                if weg and weg[0].art == art:                         # ein Kühlkörper wächst: Eingaben behalten
+                    u, v = weg[0], e.teile[0]
+                    e.kontakt, v.werkstoff, v.grenze, v.nr = u.kontakt, u.teile[0].werkstoff, u.teile[0].grenze, u.teile[0].nr
+            vorrat = dict(self.ansicht.vorrat)
+            if np.allclose(platine.basis, alt.basis):
+                a.melde(0.5, "3D-Ansicht wird vorbereitet")
+                vorbereiten([*platine.teile, *p.zusatz, *(t for q in (*bleibt, *([e] if e else [])) for t in q.teile)], vorrat)
+            return platine, e, vorrat
+
+        def fertig(r):
+            platine, e, vorrat = r
+            neue = [*bleibt, *([e] if e else [])]
+            if not np.allclose(platine.basis, alt.basis):             # eine andere Platine gefunden, alles andere bleibt an seinem Ort
+                m = platine.basis[:, :3] @ alt.basis[:, :3].T
+                v = platine.basis[:, 3] - m @ alt.basis[:, 3]
+                for q in neue:
+                    modell.mitziehen(q, alt.basis, platine.basis)
+                for f in p.fuehler:
+                    f.ort = tuple(float(x) for x in m @ np.asarray(f.ort) + v)
+                p.zusatz, p.ecken = [], None
+            p.platine, p.anbau = platine, neue
+            besitzer = {int(k): t.nr for q in (platine, *(q for q in neue if q.aus_platine)) for t in q.teile for k in t.nummern}
+            for f, k in haengt:
+                f.teil = besitzer.get(k, f.teil)
+            if erste:
+                p.messung_mit_kk = True                               # was in der CAD-Datei steckt, war meist auch auf dem Foto montiert
+            self.ansicht.vorrat = vorrat
+            self.wahl = self.klick = None
+            self._abgleich_weg()
+            self._modell_neu()
+            if p.bild is not None and p.ecken is None:
+                self.ausrichten_auto(False)
+            self._alles_zeigen()
+            if e is not None:
+                self._anbau_zeigen(sum(len(q.teile) for q in neue) - 1)
+                self._teil_gewaehlt(e.teile[0].nr, von_liste=True)
+                self.status.setText(f"„{e.teile[0].name}“ ist jetzt {'ein Kühlkörper' if e.art == 'kuehlkoerper' else 'Gehäuse'}: {e.teile[0].werkstoff}, {e.kontakt}. "
+                                    "Ändern lässt sich das links unter „Kühlkörper und Gehäuse“.")
+            else:
+                self.status.setText("Markierung aufgehoben, das Teil zählt wieder zur Bestückung")
+            self._geaendert()
+        self._starte(aufgabe, fertig, "Bauteile werden neu zugeordnet", kern=False, oben=True)
 
     def _gehaeuse_mittig(self):
         e, _ = self._anbau_aktuell()
@@ -1354,12 +1530,21 @@ class Hauptfenster(QMainWindow):
         self.platzieren = e if an else None
         if an:
             self.k_setzen.setChecked(False)
+            self.b_markieren.setChecked(False)
             self.reiter.setCurrentIndex(0)
             self.status.setText("Auf die Fläche klicken, auf der die Kontaktseite liegen soll")
 
     # =================================================================== Klick, Auswahl, Bauteile
     def _geklickt(self, ort, n, stelle):
         t = self.p.teile[stelle] if stelle is not None else None
+        self.klick = (t.nr, tuple(float(x) for x in ort)) if t is not None else None
+        if self.b_markieren.isChecked() and self.arbeit is None:
+            if t is not None and t.nummern is not None and t in self.p.platine.teile and t.art in ("bauteil", "platine"):
+                self._markieren(t, ort)
+            elif t is not None:
+                self._teil_gewaehlt(t.nr)
+                self.status.setText(f"„{t.name}“ ist schon als {modell.ARTEN[t.art]} eingetragen")
+            return
         if self.platzieren is not None:
             e = self.platzieren
             if t is not None and t not in e.teile:
@@ -1412,6 +1597,9 @@ class Hauptfenster(QMainWindow):
         else:
             self._stoffliste(self.w_stoff, t.art, t.werkstoff)
         bt = t.art == "bauteil"
+        for w in (self.w_art, self.w_art_name):
+            w.setVisible(t.nummern is not None and (bt and t in self.p.platine.teile or self._markierung(t.nr) is not None))
+        self.w_art.waehle(t.art)
         for w in (self.w_anb, self.w_anb_name, self.w_vias, self.w_vias_name):
             w.setVisible(bt)
         self.w_anb.waehle(t.anbindung)
@@ -1563,7 +1751,7 @@ class Hauptfenster(QMainWindow):
             a, b = brett.kasten
             for m in p.bild.marken:
                 q = lage.auf_platine([p.bild.ort(m)])[0]
-                t = paare.get(id(m)) or modell.teil_unter(p.teile, *q, p.seite)
+                t = paare.get(id(m)) or modell.teil_unter(p.teile, *q, p.seite, ("bauteil", "kuehlkoerper") if p.messung_mit_kk else ("bauteil",))
                 if t is not None:
                     c, d = t.kasten
                     q = np.clip(q, c[:2] + 0.2 * (d - c)[:2], d[:2] - 0.2 * (d - c)[:2])
@@ -1594,7 +1782,7 @@ class Hauptfenster(QMainWindow):
         teile = [*p.platine.teile, *(t for t in p.zusatz if t.quelle == "hand"), *neue]
         kont = p.kontakte()
         if p.messung_mit_kk:
-            teile += [t for e in p.anbau if e.art == "kuehlkoerper" for t in e.teile]
+            teile += [t if t.aktiv else replace(t, aktiv=True) for e in p.anbau if e.art == "kuehlkoerper" for t in e.teile]
         fest = {t.nr: t.leistung for t in teile if t.quelle == "hand" and t.leistung > 0 and t.art == "bauteil"}
         aufbau, mess, eigene, gesamt, bild = p.aufbau, p.messung, dict(p.eigene), p.gesamt or None, p.bild
 
@@ -1677,6 +1865,7 @@ class Hauptfenster(QMainWindow):
         self.setzen = an
         if an:
             self.a_klick.setChecked(False)
+            self.b_markieren.setChecked(False)
             self.reiter.setCurrentIndex(0)
             self.k_punkte.setChecked(True)
             self.status.setText("Auf die gewünschte Stelle klicken" + ("" if self.k_schnitt.isChecked() else ". Für das Innere und die Luft vorher „Schnitt“ einschalten"))

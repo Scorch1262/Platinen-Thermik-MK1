@@ -111,7 +111,22 @@ def vorbereiten(teile, vorrat=None) -> list:
             aus.append(Gruppe(art, g.punkte, g.normalen, g.zellen, g.kanten, g.vt, g.ct, g.kt))
             continue
         pu, no, ze, ka, vt, ct, kt, ab = [], [], [], [], [], [], [], 0
+        _, alt, _, stuecke, alt_gr = vorrat.get(art) or (None, None, None, {}, 0.0)
+        wo, zahl_z, zahl_k = {}, 0, 0
         for i, t in n:
+            if (s := stuecke.get(t.nr)) is not None and s[0] is t.dreiecke and alt_gr == gr and s[1] == t.art:      # unverändert: aus der alten Ansicht
+                _, _, (p0, p1), (z0, z1), (k0, k1) = s
+                pu.append(alt.punkte[p0:p1])
+                no.append(alt.normalen[p0:p1])
+                ze.append(alt.zellen[z0:z1] - p0 + ab)
+                ka.append(alt.kanten[k0:k1])
+                vt.append(np.full(p1 - p0, i, np.int32))
+                ct.append(np.full(z1 - z0, i, np.int32))
+                kt.append(np.full(k1 - k0, i, np.int32))
+                wo[t.nr] = t.dreiecke, t.art, (ab, ab + p1 - p0), (zahl_z, zahl_z + z1 - z0), (zahl_k, zahl_k + k1 - k0)
+                ab, zahl_z, zahl_k = ab + p1 - p0, zahl_z + z1 - z0, zahl_k + k1 - k0
+                continue
+            beginn = ab, zahl_z, zahl_k
             d = t.dreiecke * 1e-3
             a, b = t.kasten
             eigen = float(np.linalg.norm(b - a)) * 1e-3
@@ -133,10 +148,14 @@ def vorbereiten(teile, vorrat=None) -> list:
                 if mit_kanten:
                     ka.append(q.kanten)
                     kt.append(np.full(len(q.kanten), i, np.int32))
+                    zahl_k += len(q.kanten)
                 ab += len(q.punkte)
+                zahl_z += len(q.zellen)
+            wo[t.nr] = t.dreiecke, t.art, (beginn[0], ab), (beginn[1], zahl_z), (beginn[2], zahl_k)
         ka, kt = ka or [np.zeros((0, 2, 3), np.float32)], kt or [np.zeros(0, np.int32)]
         aus.append(Gruppe(art, *(np.concatenate(x) for x in (pu, no, ze, ka, vt, ct, kt))))
-        vorrat[art] = kennung, aus[-1], [t.dreiecke for _, t in n]        # die Dreiecke festhalten, sonst könnte ihre Kennung neu vergeben werden
+        # die Dreiecke festhalten, sonst könnte ihre Kennung neu vergeben werden
+        vorrat[art] = kennung, aus[-1], [t.dreiecke for _, t in n], wo, gr
     return aus
 
 

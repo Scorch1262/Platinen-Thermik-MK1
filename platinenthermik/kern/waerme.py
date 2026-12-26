@@ -270,23 +270,22 @@ class Waermenetz:
 
     def _kontakte(self, kontakte):
         n = len(self.teile)
-        r = np.zeros((n, n))
-        rang = [RANG.get(t.art, 0) for t in self.teile]
-        for i in range(n):
-            for j in range(n):
-                if i == j:
-                    continue
-                a, b = self.teile[i], self.teile[j]
-                if "kuehlkoerper" in (a.art, b.art):
-                    kk = i if a.art == "kuehlkoerper" else j
-                    r[i, j] = kontakte.get(self.teile[kk].nr, 1.7e-5)
-                elif "gehaeuse" in (a.art, b.art):
-                    gh = i if a.art == "gehaeuse" else j
-                    r[i, j] = 1.5e-4 if a.art == b.art else kontakte.get(self.teile[gh].nr, 1e-3)
-                elif 3 in (rang[i], rang[j]) and 0 in (rang[i], rang[j]):
-                    r[i, j] = ws.ANBINDUNG.get((a if rang[i] == 3 else b).anbindung, 4e-4)
-                else:
-                    r[i, j] = 1e-3
+        art = np.array([t.art for t in self.teile])
+        kk, gh, rang = art == "kuehlkoerper", art == "gehaeuse", np.array([RANG.get(a, 0) for a in art])
+        r = np.full((n, n), 1e-3)                                     # Zeile: das Teil, das den Übergang bestimmt
+        bt = np.nonzero(rang == 3)[0]
+        r[np.ix_(bt, rang == 0)] = np.array([ws.ANBINDUNG.get(self.teile[i].anbindung, 4e-4) for i in bt]).reshape(-1, 1)
+        r[np.ix_(rang == 0, bt)] = r[np.ix_(bt, rang == 0)].T
+        for i in np.nonzero(gh)[0]:
+            r[i, :] = r[:, i] = kontakte.get(self.teile[i].nr, 1e-3)
+        r[np.ix_(gh, gh)] = 1.5e-4
+        eigen = {i: kontakte.get(self.teile[i].nr, 1.7e-5) for i in np.nonzero(kk)[0]}
+        for i, w in eigen.items():
+            r[i, :] = r[:, i] = w
+        for i, w in eigen.items():
+            for j, v in eigen.items():
+                r[i, j] = (w + v) / 2
+        np.fill_diagonal(r, 0.0)
         self.kontakt = (r + r.T) / 2
 
     def _leitung(self):

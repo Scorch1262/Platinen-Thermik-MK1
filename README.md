@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac, das simuliert, wie warm eine Platine wird
 Außentemperatur. Grundlage sind die STEP-Datei der Platine und ein Wärmebild mit benannten Messpunkten, zum Beispiel aus
 Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 
-**Version 1.1.0**
+**Version 1.2.0**
 
 ![Erwärmung im Gehäuse mit Luftströmung](docs/animation.gif)
 
@@ -41,6 +41,8 @@ Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 **Kühlkörper und Gehäuse**
 - Beliebig viele STEP-Dateien mit eigenem Material: Alu blank oder eloxiert, Kupfer, Stahl, PLA, PETG, ABS, PA6, PC und viele mehr, dazu eigene Werkstoffe
 - Aufsetzen auf ein Bauteil per Liste oder Klick, danach fein verschieben und drehen. Teile aus derselben CAD-Baugruppe sitzen sofort richtig
+- Steckt der Kühlkörper schon in der STEP-Datei der Platine, lässt er sich dort markieren (siehe unten)
+- Mit „mitrechnen“ ein- und ausschalten, um den Unterschied zu sehen
 - Übergang wählbar: Wärmeleitpaste, Pad, Kleber, Glimmer, verschraubt, lose
 - Innenraum: Luft, Vergussmasse, Schaumstoff oder Vakuum
 
@@ -75,6 +77,20 @@ Beim allerersten Start übersetzt das Programm im Hintergrund seine Rechenfunkti
 | Fühler setzen | **+ Messpunkt**, dann klicken. Bei eingeschaltetem **Schnitt** auch im Inneren und in der Luft |
 | Dateien öffnen | ins Fenster ziehen: STEP, Wärmebild, `.wbs.json`, `.thermik` |
 | Projekt neu / öffnen / speichern | `Strg+N` / `Strg+O` / `Strg+S` |
+
+### Kühlkörper, die schon in der Platinen-Datei stecken
+
+Links **Kühlkörper in der Platine markieren** drücken und die Kühlkörper in der 3D-Ansicht anklicken. Esc beendet das Markieren. Danach stehen sie links in der
+Liste, wo sich Material und Übergang (Wärmeleitpaste, Pad …) einstellen lassen. **Wieder Bauteil** hebt die Markierung auf.
+
+- Besteht ein Bauteil aus mehreren Körpern, fragt das Programm, was gemeint ist: das ganze Teil, alle Körper in derselben Farbe (Grundplatte und Rippen) oder nur
+  der angeklickte. So lässt sich ein Kühlkörper auch vom Chip darunter trennen.
+- Weitere Wege: Bauteil anklicken und rechts unter **Auswahl** die **Art** ändern, oder im Reiter **Bauteile** eine oder mehrere Zeilen wählen und rechts klicken.
+  Dort gibt es auch „Als Gehäuse markieren“.
+- Heißt ein Teil „Heatsink“, „Kühlkörper“ oder „HS1“, erkennt es das Programm beim Laden selbst.
+- **Kühlkörper war montiert** beim Wärmebild ist danach eingeschaltet. Bitte ausschalten, wenn das Foto ohne Kühlkörper entstanden ist.
+
+![Kühlkörper in der Platinen-Datei markieren](docs/markieren.png)
 
 ### Große STEP-Dateien
 

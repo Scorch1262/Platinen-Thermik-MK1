@@ -45,6 +45,12 @@ def laufen(datei=None) -> int:
             for weg in ("ganz", "pakete"):
                 assert abs(lade_im_prozess(q, wege=(weg,)).volumen[0] - 1920) < 0.1, weg
         sage("Paketweises Einlesen und Teile ohne Namen geprüft")
+        u = next(t for t in p.teile if t.name == "U2")
+        k = modell.herausloesen(p, [modell.koerper_an(u, (*u.mitte[:2], u.kasten[1][2]))], "kuehlkoerper")
+        r = modell.neu_ordnen(p, k.teile[0].nummern)
+        assert len(r.teile) == len(p.teile) and len(k.teile[0].nummern) == 1 and k.teile[0].volumen[0] > 20
+        assert sum(len(t.nummern) for t in r.teile) == sum(len(t.nummern) for t in p.teile) - 1
+        sage("Körper der Platinen-Datei als Kühlkörper markiert")
         bild = waermebild.lade(b("Motorregler-Waermebild.jpg"))
         assert len(bild.marken) == 8 and bild.radiometrisch
         ecken, wie = ausrichten.vorschlag(bild, p.teile[0], p.teile)

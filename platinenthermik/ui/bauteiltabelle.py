@@ -6,7 +6,7 @@ import re
 import numpy as np
 from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QLineEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QLineEdit, QMenu, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from ..kern import werkstoffe as ws
@@ -70,6 +70,7 @@ class Auswahlfeld(QStyledItemDelegate):
 class Bauteiltabelle(QWidget):
     geaendert = Signal()
     gewaehlt = Signal(object)
+    art = Signal(object, str)                # Teilenummern, neue Art
 
     def __init__(self):
         super().__init__()
@@ -89,7 +90,9 @@ class Bauteiltabelle(QWidget):
         self.t.verticalHeader().setDefaultSectionSize(29)
         self.t.setAlternatingRowColors(True)
         self.t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.t.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.t.customContextMenuRequested.connect(self._menue)
         self.t.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed | QAbstractItemView.EditTrigger.AnyKeyPressed)
         h = self.t.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -103,11 +106,32 @@ class Bauteiltabelle(QWidget):
         self.t.setItemDelegateForColumn(ANBINDUNG, self._anb)
         v.addWidget(self.t, 1)
         v.addWidget(text("Doppelklick ändert Leistung, Werkstoff, Anbindung, Thermovias und zulässige Temperatur. Der Werkstoff eines Bauteils steht für das ganze "
-                         "Gehäuse samt Innenleben."))
+                         "Gehäuse samt Innenleben. Rechtsklick markiert ein oder mehrere Teile als Kühlkörper oder Gehäuse."))
         self.p = self.e = None
         self._sperre = False
         self.t.itemChanged.connect(self._zelle)
         self.t.itemSelectionChanged.connect(self._auswahl)
+
+    def _menue(self, ort):
+        nr = [self.t.item(i.row(), NAME).data(ROLLE + 1) for i in self.t.selectionModel().selectedRows(NAME) if not self.t.isRowHidden(i.row())]
+        if m := self.menue_bauen(nr):
+            m.exec(self.t.viewport().mapToGlobal(ort))
+
+    def menue_bauen(self, nr):
+        """Kontextmenü für die gewählten Teile oder None, wenn sich ihre Art nicht ändern lässt."""
+        if self.p is None or self.p.platine is None:
+            return None
+        frei = {t.nr for t in self.p.platine.teile if t.art == "bauteil"}
+        fest = {t.nr for e in self.p.anbau if e.aus_platine for t in e.teile}
+        nr = [n for n in nr if n in frei or n in fest]
+        if not nr:
+            return None
+        m, zusammen = QMenu(self), f" ({len(nr)} Teile zusammen)" if len(nr) > 1 else ""
+        m.addAction("Als Kühlkörper markieren" + zusammen, lambda: self.art.emit(nr, "kuehlkoerper"))
+        m.addAction("Als Gehäuse markieren" + zusammen, lambda: self.art.emit(nr, "gehaeuse"))
+        if any(n in fest for n in nr):
+            m.addAction("Wieder Bauteil", lambda: self.art.emit(nr, "bauteil"))
+        return m
 
     def _teil(self, zeile):
         nr = self.t.item(zeile, NAME).data(ROLLE + 1)
@@ -195,6 +219,8 @@ class Bauteiltabelle(QWidget):
         if self._sperre:
             return
         r = self.t.currentRow()
+        if len(self.t.selectionModel().selectedRows(NAME)) > 1:          # Mehrfachauswahl für das Kontextmenü nicht anfassen
+            return
         if r >= 0 and self.t.selectedItems():
             self.gewaehlt.emit(self.t.item(r, NAME).data(ROLLE + 1))
 

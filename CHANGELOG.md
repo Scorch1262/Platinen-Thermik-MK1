@@ -1,5 +1,18 @@
 # Änderungen
 
+## 1.2.0
+
+- Kühlkörper, die schon in der STEP-Datei der Platine stecken, lassen sich als solche markieren: per Klick in der 3D-Ansicht, in der Auswahl unter „Art“ oder
+  per Rechtsklick in der Bauteiltabelle, dort auch mehrere Teile zusammen
+- Steckt der Kühlkörper mit dem Chip in einem Bauteil, lassen sich auch einzelne Körper oder alle Körper einer Farbe markieren
+- Gehäuseteile in derselben Datei lassen sich genauso markieren
+- Teile mit Namen wie „Heatsink“, „Kühlkörper“ oder „HS1“ werden beim Laden selbst erkannt
+- Wurde eine große Kühlplatte für die Platine gehalten, sucht das Programm nach dem Markieren die richtige Platine
+- Kühlkörper und Gehäuse lassen sich mit „mitrechnen“ ausschalten, um mit und ohne zu vergleichen
+- Wärmebild: Verdeckt ein Kühlkörper die Bauteile, wird seine Temperatur ihnen zugeordnet
+- Behoben: Bei zwei gleichnamigen Teilen konnte das Entfernen mit einer Fehlermeldung abbrechen
+- Rechnung für Platinen mit Tausenden Bauteilen beschleunigt
+
 ## 1.1.0
 
 - Behoben: Das Laden stürzte ab, sobald ein Teil, Körper oder eine Fläche in der STEP-Datei keinen Namen hatte. Das betraf fast jede echte Platine
