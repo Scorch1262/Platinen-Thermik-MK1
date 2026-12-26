@@ -1,5 +1,19 @@
 # Änderungen
 
+## 1.1.0
+
+- Behoben: Das Laden stürzte ab, sobald ein Teil, Körper oder eine Fläche in der STEP-Datei keinen Namen hatte. Das betraf fast jede echte Platine
+- Behoben: Platinen mit Tausenden Bohrungen brauchten mehr Arbeitsspeicher, als der Rechner hat. Platinenseiten mit vielen Löchern zerlegt das Programm jetzt selbst
+- Große STEP-Dateien werden in Pakete geteilt und auf mehreren Prozessorkernen gelesen, auch über 200 MB
+- Beim zweiten Öffnen derselben großen Datei entfällt das Einlesen
+- Fortschritt und „Abbrechen“ stehen beim Laden direkt unter der Datei
+- Stürzt der CAD-Kern an einem Körper ab, bleibt er hängen oder braucht er zu viel Speicher, wird nur dieser Körper durch einen Quader ersetzt
+- Schlägt das Lesen ganz fehl, nennt die Meldung den Grund und schreibt ein Protokoll
+- Bauteilnamen aus Fusion 360 und Eagle („0805:C1“) richtig zugeordnet, aufgesteckte Platinen werden in ihre Bauteile aufgeteilt
+- Bauteilfarben so hell wie im CAD-Programm
+- Erkennung, Rechengitter und 3D-Ansicht für Modelle mit Tausenden Bauteilen beschleunigt
+- STEP-Dateien über 30 MB stehen im Projekt nur noch als fertiges Modell, das Original bleibt außen vor
+
 ## 1.0.0
 
 - Erste Version

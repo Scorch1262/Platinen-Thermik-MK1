@@ -150,6 +150,8 @@ def bauteil_vorschlag(name: str, typ: str, groesse, volumen: float):
     a = a[1].upper() if a else ""
     lang, hoch = max(groesse[0], groesse[1]), groesse[2]
     gut, mittel, schwach = ANBINDUNG
+    if not a and re.search(r"\b(pcb|board|platine|leiterplatte)\b|board_outline", t) and min(groesse) < 4 < sorted(groesse)[1]:       # aufgesteckte Platine
+        return "FR4", mittel, 130.0
     if any(w in t for w in ("elko", "electroly", "cp_elec", "cp_radial", "capacitor_tht")) or (a == "C" and hoch > 4.5 and lang < 1.6 * hoch + 4):
         return "Elektrolytkondensator", schwach, 105.0
     if any(w in t for w in ("conn", "header", "terminal", "stecker", "usb", "jst", "molex", "phoenix", "rj45", "socket")) or a in ("J", "X", "CN", "P", "CON", "K") and "crystal" not in t:

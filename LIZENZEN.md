@@ -9,6 +9,7 @@
 | Pillow | Bilder lesen | MIT-CMU |
 | PyAV | Videodateien schreiben | BSD |
 | FFmpeg mit x264 und x265 (im PyAV-Paket enthalten) | H.264-Kodierung der Videos | GPL 2 oder neuer |
+| psutil | Arbeitsspeicher und Prozesse überwachen | BSD |
 | NumPy, SciPy, numba | Rechnen | BSD |
 
 Platinen-Thermik-MK1 selbst steht unter der GPL 3, der Text liegt in `LICENSE`. Der Grund ist FFmpeg mit x264: Wer eine exe mit diesem Baustein weitergibt,

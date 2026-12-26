@@ -99,7 +99,7 @@ def main() -> int:
     for m in ("OCP.OCP", "vtkmodules.vtkRenderingOpenGL2", "vtkmodules.vtkRenderingFreeType", "vtkmodules.vtkRenderingUI",
               "vtkmodules.vtkInteractionStyle", "vtkmodules.vtkIOImage", "vtkmodules.util.data_model",
               "vtkmodules.util.execution_model", "vtkmodules.qt.QVTKRenderWindowInteractor", "PySide6.QtOpenGL",
-              "PySide6.QtOpenGLWidgets", "av", "pyamg", "scipy.spatial", "scipy.ndimage", "scipy.optimize", "platinenthermik.selbsttest", "platinenthermik.starttest"):
+              "PySide6.QtOpenGLWidgets", "av", "pyamg", "scipy.spatial", "scipy.ndimage", "scipy.optimize", "scipy.sparse.csgraph", "psutil", "platinenthermik.selbsttest", "platinenthermik.starttest"):
         args += ["--hidden-import", m]
     for m in ("tkinter", "matplotlib", "IPython", "pytest", "pandas", "PyQt5", "PyQt6", "vtkmodules.web", "wslink",
               "PySide6.QtWebEngineCore", "PySide6.QtQuick", "PySide6.QtQml", "PySide6.Qt3DCore", "PySide6.QtMultimedia",

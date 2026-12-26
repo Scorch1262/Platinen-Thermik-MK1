@@ -30,6 +30,14 @@ FAERBUNG = (("Modell in CAD-Farben", MODELL), ("Temperatur", TEMP), ("Wärmestro
 EINHEITEN = (("Sekunden", 1.0), ("Minuten", 60.0), ("Stunden", 3600.0))
 
 
+ORIGINAL_BIS = 30_000_000                    # Größe, bis zu der die STEP-Datei selbst mit ins Projekt kommt
+
+
+def _ersatzhinweis(roh) -> str:
+    n = roh.ersetzt
+    return "" if not n else f". {n} Körper waren nicht lesbar und {'ist' if n == 1 else 'sind'} als Quader übernommen".replace("1 Körper waren", "1 Körper war")
+
+
 def fehlertext(e: BaseException) -> str:
     """Meldung für einen Fehler, mit dem niemand gerechnet hat. Die Stelle im Programm hilft beim Beheben."""
     if isinstance(e, (step_lader.LadeFehler, modell.ModellFehler, waermebild.BildFehler, projekt.ProjektFehler, kurve.KurvenFehler)):
@@ -50,9 +58,9 @@ class Arbeit(QThread):
     fehler = Signal(str)
     vorlauf = None                           # Arbeit, die beim Programmstart die Rechenfunktionen übersetzt
 
-    def __init__(self, aufgabe, parent=None):
+    def __init__(self, aufgabe, parent=None, kern=True):
         super().__init__(parent)
-        self.aufgabe = aufgabe
+        self.aufgabe, self.kern = aufgabe, kern      # kern: braucht die parallelen Rechenfunktionen
         self.gestoppt = False
 
     def melde(self, a, t):
@@ -63,7 +71,7 @@ class Arbeit(QThread):
 
     def run(self):
         try:
-            if Arbeit.vorlauf is not None and Arbeit.vorlauf is not self:      # erst fertig übersetzen, nie zwei parallele Rechnungen zugleich
+            if self.kern and Arbeit.vorlauf is not None and Arbeit.vorlauf is not self:      # erst fertig übersetzen, nie zwei parallele Rechnungen zugleich
                 if Arbeit.vorlauf.isRunning():
                     self.melde(0.0, "Rechenkern wird vorbereitet, das dauert nur beim ersten Start")
                 Arbeit.vorlauf.wait()
@@ -229,11 +237,14 @@ class Hauptfenster(QMainWindow):
 
     def _links(self):
         s, v = self._rollbar(352)
+        self.rolle_links = s
         # ---------------------------------------------------------- 1 Platine
         k = Karte("1 · Platine")
         self.ab_platine = Ablage("STEP-Datei der Platine hierher ziehen")
         self.ab_platine.geklickt.connect(lambda: self.step_waehlen("platine"))
         k.dazu(self.ab_platine)
+        self.lauf_oben = QVBoxLayout()                       # hier steht der Fortschritt beim Laden, beim Rechnen steht er unter „Simulation“
+        k.dazu(self.lauf_oben)
         b = QPushButton("Beispiel laden ▾")
         m = QMenu(b)
         m.addAction("Motorregler mit Wärmebild", lambda: self.beispiel(False))
@@ -433,7 +444,9 @@ class Hauptfenster(QMainWindow):
         for w in (self.balken, self.balken_text, self.b_stopp):
             q.addWidget(w)
         self.lauf_kasten.hide()
-        k.dazu(self.lauf_kasten)
+        self.lauf_unten = QVBoxLayout()
+        self.lauf_unten.addWidget(self.lauf_kasten)
+        k.dazu(self.lauf_unten)
         self.s_dauer.valueChanged.connect(self._ablauf_geaendert)
         for w in (self.s_einheit, self.s_start, self.s_genau):
             w.activated.connect(self._ablauf_geaendert)
@@ -1027,15 +1040,20 @@ class Hauptfenster(QMainWindow):
         def aufgabe(a):
             aus = []
             for n, p in enumerate(pfade):
-                a.melde(n / len(pfade), f"{os.path.basename(p)} wird gelesen")
-                roh = step_lader.lade_im_prozess(p, a.abbruch)
-                with open(p, "rb") as f:
-                    aus.append((roh, f.read()))
+                name, gross = os.path.basename(p), os.path.getsize(p)
+                a.melde(0.9 * n / len(pfade), f"{name} wird gelesen" + (f" ({gross / 1e6:.0f} MB)" if gross > 2e7 else ""))
+                roh = step_lader.lade_im_prozess(p, a.abbruch, lambda x, t, n=n, name=name: a.melde(0.9 * (n + x) / len(pfade), f"{name}: {t}"))
+                inhalt = b""
+                if gross <= ORIGINAL_BIS:                             # größere Originale kommen nicht ins Projekt, das fertige Netz genügt
+                    with open(p, "rb") as f:
+                        inhalt = f.read()
+                aus.append((roh, inhalt))
             if art == "platine":
-                a.melde(0.8, "Platine und Bauteile werden zugeordnet")
+                a.melde(0.92, "Platine und Bauteile werden zugeordnet")
                 e = modell.platine_einfuegen(aus[0][0])
                 e.inhalt = aus[0][1]
                 vorrat = {}
+                a.melde(0.95, "3D-Ansicht wird vorbereitet")
                 vorbereiten(e.teile, vorrat)
                 return art, [e], vorrat
             liste = []
@@ -1044,7 +1062,7 @@ class Hauptfenster(QMainWindow):
                 e.inhalt = inhalt
                 liste.append((e, passt))
             return art, liste, None
-        self._starte(aufgabe, lambda r: self._step_fertig(r, danach), "STEP-Datei wird gelesen")
+        self._starte(aufgabe, lambda r: self._step_fertig(r, danach), "STEP-Datei wird gelesen", kern=False, oben=True)
 
     def _step_fertig(self, r, danach):
         art, liste, vorrat = r
@@ -1058,7 +1076,7 @@ class Hauptfenster(QMainWindow):
             if self.p.bild:
                 self.ausrichten_auto(False)
             n = sum(t.art == "bauteil" for t in liste[0].teile)
-            self.status.setText(f"Platine erkannt, {n} Bauteile zugeordnet")
+            self.status.setText(f"Platine erkannt, {n} Bauteile zugeordnet" + _ersatzhinweis(liste[0].roh))
         else:
             for e, passt in liste:
                 self.p.anbau.append(e)
@@ -1068,7 +1086,7 @@ class Hauptfenster(QMainWindow):
                     else:
                         self._auf_waermstes(e)
                 t = "sitzt wie in der CAD-Baugruppe" if passt else "wurde automatisch platziert, bitte die Lage prüfen"
-                self.status.setText(f"{e.name} {t}")
+                self.status.setText(f"{e.name} {t}" + _ersatzhinweis(e.roh))
             self.abgleich = self.abgleich if not self.p.messung_mit_kk else None
             self._modell_neu(True)
             self._anbau_zeigen(sum(len(e.teile) for e in self.p.anbau) - 1)
@@ -1181,7 +1199,7 @@ class Hauptfenster(QMainWindow):
             self.geaendert = False
             self._fenstertitel()
             self.status.setText(f"Projekt geöffnet: {os.path.basename(pfad)}")
-        self._starte(lambda a: projekt.laden(pfad), fertig, "Projekt wird geöffnet")
+        self._starte(lambda a: projekt.laden(pfad), fertig, "Projekt wird geöffnet", oben=True)
 
     def speichern(self, unter=False) -> bool:
         if not self.p.platine:
@@ -2103,15 +2121,19 @@ class Hauptfenster(QMainWindow):
         return True
 
     # =================================================================== Hintergrundarbeit
-    def _starte(self, aufgabe, fertig, titel):
+    def _starte(self, aufgabe, fertig, titel, kern=True, oben=False):
         if self.arbeit is not None:
             return
-        a = self.arbeit = Arbeit(aufgabe, self)
+        a = self.arbeit = Arbeit(aufgabe, self, kern)
         self._chip(self.chip, titel, "ChipArbeit")
         self.balken.setValue(0)
         self.balken_text.setText(titel)
+        (self.lauf_oben if oben else self.lauf_unten).addWidget(self.lauf_kasten)
         self.lauf_kasten.show()
-        self.b_start.hide()
+        self.b_start.setVisible(oben)
+        self.b_start.setEnabled(False)
+        if oben:
+            self.rolle_links.verticalScrollBar().setValue(0)
         self.b_ermitteln.setEnabled(False)
         a.fortschritt.connect(self._fortschritt)
 

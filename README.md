@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac, das simuliert, wie warm eine Platine wird
 Außentemperatur. Grundlage sind die STEP-Datei der Platine und ein Wärmebild mit benannten Messpunkten, zum Beispiel aus
 Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 
-**Version 1.0.0**
+**Version 1.1.0**
 
 ![Erwärmung im Gehäuse mit Luftströmung](docs/animation.gif)
 
@@ -25,6 +25,7 @@ Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 - FR4, High-Tg, CEM, Polyimid, Rogers, Teflon, Alu- und Kupferkern, Keramik
 - Kupfer 18, 35, 70, 105, 140 oder 210 µm, 1 bis 10 Lagen, Flächenanteil je Seite, Durchkontaktierungen
 - Enthält die STEP-Datei Leiterbahnen, nimmt das Programm deren wirklichen Verlauf
+- STEP-Dateien mit mehreren Hundert MB, gelesen auf mehreren Prozessorkernen mit Fortschrittsanzeige und Abbrechen
 
 **Wärmebild**
 - Radiometrische FLIR-Bilder mit echten Temperaturen
@@ -74,6 +75,24 @@ Beim allerersten Start übersetzt das Programm im Hintergrund seine Rechenfunkti
 | Fühler setzen | **+ Messpunkt**, dann klicken. Bei eingeschaltetem **Schnitt** auch im Inneren und in der Luft |
 | Dateien öffnen | ins Fenster ziehen: STEP, Wärmebild, `.wbs.json`, `.thermik` |
 | Projekt neu / öffnen / speichern | `Strg+N` / `Strg+O` / `Strg+S` |
+
+### Große STEP-Dateien
+
+Gemessen unter Linux auf einem Rechner mit nur zwei Kernen und 8 GB Arbeitsspeicher. Die 230 und 253 MB großen Dateien sind aus echten Platinen
+zusammengesetzt, die letzte ist künstlich erzeugt:
+
+| Datei | Inhalt | Laden |
+|---|---|---|
+| 78 MB | Platine mit 161 Bauteilen | 8 s |
+| 230 MB | fünf Platinen, 1201 Bauteile | 28 s |
+| 253 MB | große Platine mit 6000 Bohrungen und 3480 Bauteilen, 21 473 Körper | 60 s |
+| 620 MB | Kühlkörper aus 760 000 ebenen Facetten | 7 s |
+
+- Beim zweiten Öffnen derselben Datei entfällt das Einlesen. Die fertigen Netze liegen unter `%LOCALAPPDATA%\Platinen-Thermik-MK1\eingelesen`
+  (höchstens 1,5 GB) und lassen sich jederzeit löschen.
+- Sehr große Modelle bekommen gröbere Rundungen. Auf das Ergebnis hat das kaum Einfluss, das Rechengitter ist ohnehin gröber.
+- Steht unten „als Quader übernommen“, konnte der CAD-Kern einzelne Körper nicht lesen. Sie sitzen an der richtigen Stelle, aber ohne ihre genaue Form.
+- Schlägt das Laden fehl, steht der Grund in `%LOCALAPPDATA%\Platinen-Thermik-MK1\einlesen-protokoll.txt`.
 
 ### Gute Ergebnisse aus dem Wärmebild
 
@@ -136,6 +155,8 @@ Python 3.11 oder 3.12.
 ```
 platinenthermik/
   kern/   step_lader, modell        STEP lesen, Platine und Bauteile erkennen, Teile platzieren
+          step_gross, step_text     große Dateien in Paketen auf mehreren Kernen lesen
+          step_eben, step_merken    Platinenseiten mit vielen Bohrungen zerlegen, gelesene Dateien merken
           gitter, waerme, mehrgitter  Rechengitter, Wärmerechnung, Gleichungslöser
           umgebung, stroemung       Wärmeübergang an die Luft, Luftströmung
           flir, waermebild          Wärmebilder und Messpunkte

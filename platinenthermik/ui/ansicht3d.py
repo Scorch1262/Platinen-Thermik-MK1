@@ -98,8 +98,8 @@ def vorbereiten(teile, vorrat=None) -> list:
     vorrat: Wörterbuch mit den Netzen vom letzten Mal; Gruppen, deren Teile unverändert sind, werden daraus übernommen.
     """
     vorrat = {} if vorrat is None else vorrat
-    p = np.concatenate([t.dreiecke.reshape(-1, 3) for t in teile if t.aktiv]) * 1e-3
-    gr = float(np.linalg.norm(p.max(0) - p.min(0)))
+    k = np.array([t.kasten for t in teile if t.aktiv]) * 1e-3
+    gr = float(np.linalg.norm(k[:, 1].max(0) - k[:, 0].min(0)))
     aus = []
     for art, welche in (("platine", ("platine", "bauteil", "kupfer")), ("kuehlkoerper", ("kuehlkoerper",)), ("gehaeuse", ("gehaeuse",))):
         n = [(i, t) for i, t in enumerate(teile) if t.art in welche and t.aktiv]

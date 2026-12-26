@@ -64,15 +64,20 @@ def _argument(name):
 
 
 def main():
-    if (a := _argument("--step-lesen")) is not None:
-        from .kern.step_lader import arbeiter
-        rechenkern_vorbereiten()
-        sys.exit(arbeiter(a[0], a[1]))
     if sys.stdout is None:                 # Fenster-exe ohne Konsole
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
     rechenkern_vorbereiten()
+    if (a := _argument("--step-pakete")) is not None:
+        from .kern.step_gross import arbeiter
+        sys.exit(arbeiter(a[0], int(a[1]), a[2]))
+    if (a := _argument("--step-lesen")) is not None:
+        from .kern.step_lader import arbeiter
+        sys.exit(arbeiter(a[0], a[1], a[2]))
+    from .kern import step_lader, step_merken
+    step_lader.protokolldatei = os.path.join(nutzerordner(), "einlesen-protokoll.txt")
+    step_merken.ordner = os.path.join(nutzerordner(), "eingelesen")
     if (a := _argument("--selbsttest")) is not None:
         from .selbsttest import laufen
         sys.exit(laufen(a[0] if a else None))

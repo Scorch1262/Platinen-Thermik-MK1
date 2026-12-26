@@ -147,7 +147,7 @@ def _laden(pfad) -> Projekt:
             frisch = modell.platine_einfuegen(roh) if q["art"] == "platine" else None
             if frisch is None:
                 for t, r in zip(e.teile, roh.teile):
-                    t.dreiecke = roh.dreiecke[np.isin(roh.koerper, r.koerper)].copy()
+                    t.dreiecke = roh.auswahl(r.koerper)[0].astype(np.float64)
                 e.versatz, e.drehung, e.kontakt = np.array(q["versatz"]), np.array(q["drehung"]), q["kontakt"]
                 e.stellen()
             for t, u in zip(e.teile, q["teile"]):

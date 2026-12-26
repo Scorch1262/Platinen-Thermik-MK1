@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 
 import numpy as np
+from numba import njit
 
 from . import werkstoffe as ws
 from .step_lader import KENNZEICHEN, Rohmodell
@@ -45,8 +46,11 @@ class Teil:
 
     @property
     def kasten(self):
-        p = self.dreiecke.reshape(-1, 3)
-        return p.min(0), p.max(0)
+        q = getattr(self, "_kasten", None)
+        if q is None or q[0] is not self.dreiecke:                   # merken, bis sich das Netz ändert: Platinen haben Tausende Teile
+            p = self.dreiecke.reshape(-1, 3)
+            q = self._kasten = self.dreiecke, p.min(0), p.max(0)
+        return q[1].copy(), q[2].copy()
 
     @property
     def mitte(self):
@@ -85,6 +89,12 @@ class Einfuhr:
 
     def stellen(self):
         """Dreiecke der Teile aus Datei, Basis und Lage neu berechnen."""
+        if self.art == "platine":                                     # liegt fest, die Ausgangslage muss niemand aufheben
+            if not self._lokal:
+                for t in self.teile:
+                    t.dreiecke = t.dreiecke @ self.basis[:, :3].T + self.basis[:, 3]
+                self._lokal = [True]
+            return
         if not self._lokal:
             self._lokal = [t.dreiecke @ self.basis[:, :3].T + self.basis[:, 3] for t in self.teile]
             p = np.concatenate([d.reshape(-1, 3) for d in self._lokal])
@@ -152,6 +162,31 @@ def _hauptnormale(t) -> np.ndarray:
     return q / np.linalg.norm(q)
 
 
+@njit(cache=True, nogil=True)
+def _inhalte(t):
+    """Fläche je Dreieck."""
+    aus = np.empty(len(t))
+    for i in range(len(t)):
+        a0, a1, a2 = float(t[i, 1, 0]) - t[i, 0, 0], float(t[i, 1, 1]) - t[i, 0, 1], float(t[i, 1, 2]) - t[i, 0, 2]
+        b0, b1, b2 = float(t[i, 2, 0]) - t[i, 0, 0], float(t[i, 2, 1]) - t[i, 0, 1], float(t[i, 2, 2]) - t[i, 0, 2]
+        aus[i] = np.sqrt((a1 * b2 - a2 * b1) ** 2 + (a2 * b0 - a0 * b2) ** 2 + (a0 * b1 - a1 * b0) ** 2) / 2
+    return aus
+
+
+@njit(cache=True, nogil=True)
+def _kaesten_gedreht(t, ab, r):
+    n = len(ab) - 1
+    lo, hi = np.full((n, 3), np.inf), np.full((n, 3), -np.inf)
+    for k in range(n):
+        for i in range(ab[k], ab[k + 1]):
+            for e in range(3):
+                for a in range(3):
+                    v = r[a, 0] * t[i, e, 0] + r[a, 1] * t[i, e, 1] + r[a, 2] * t[i, e, 2]
+                    lo[k, a] = min(lo[k, a], v)
+                    hi[k, a] = max(hi[k, a], v)
+    return lo, hi
+
+
 KUPFERNAME = re.compile(r"(copper|kupfer|track|trace|_cu\b|\bcu\b|zone|\bpad|_pad|\bvia|leiterbahn|conductor)", re.I)
 LACKNAME = re.compile(r"(mask|silk|lack|bestueckungsdruck|bestückungsdruck|legend|paste|overlay)", re.I)
 
@@ -177,11 +212,9 @@ def _stoffe_je_koerper(vol, farben) -> list:
 
 
 def _teil(roh: Rohmodell, name, typ, nummern, art, drehen=None) -> Teil:
-    nummern = np.asarray(nummern)
-    ziel = np.full(len(roh.volumen), -1)
-    ziel[nummern] = np.arange(len(nummern))
-    m = ziel[roh.koerper] >= 0
-    return Teil(name, typ, art, roh.dreiecke[m].copy(), ziel[roh.koerper[m]], roh.volumen[nummern].copy(), roh.farben[nummern].copy())
+    nummern = np.asarray(nummern, np.int64)
+    t, k = roh.auswahl(nummern)
+    return Teil(name, typ, art, t.astype(np.float64), k, roh.volumen[nummern].copy(), roh.farben[nummern].copy())
 
 
 def platine_einfuegen(roh: Rohmodell) -> Einfuhr:
@@ -189,8 +222,7 @@ def platine_einfuegen(roh: Rohmodell) -> Einfuhr:
     k_zahl = len(roh.volumen)
     p = roh.dreiecke
     # Kandidat: flacher Körper mit der größten Fläche. Die Dicke folgt aus Volumen und Fläche und gilt damit auch in Schräglage.
-    _, a = _normalen(p)
-    flaeche = np.bincount(roh.koerper, a, k_zahl) / 2
+    flaeche = np.bincount(roh.koerper, _inhalte(p), k_zahl) / 2
     dicke = roh.volumen / np.maximum(flaeche, 1e-9)
     benannt = np.zeros(k_zahl, bool)
     for t in roh.teile:
@@ -201,12 +233,9 @@ def platine_einfuegen(roh: Rohmodell) -> Einfuhr:
         raise ModellFehler("In der STEP-Datei wurde keine Platine gefunden. Gesucht wird ein flacher Körper, 0,1 bis 8 mm dick.")
     wert = np.where(ok, flaeche * np.where(benannt, 3.0, 1.0), 0)
     haupt = int(np.argmax(wert))
-    n = _hauptnormale(p[roh.koerper == haupt])
+    n = _hauptnormale(roh.auswahl([haupt])[0].astype(np.float64))
     r = _drehung_nach_z(n)
-    q = p @ r.T
-    lo, hi = np.full((k_zahl, 3), np.inf), np.full((k_zahl, 3), -np.inf)
-    np.minimum.at(lo, roh.koerper, q.min(1))
-    np.maximum.at(hi, roh.koerper, q.max(1))
+    lo, hi = _kaesten_gedreht(p, roh.ab, r)
     # weitere Schichten derselben Platine (manche Programme geben Kern, Prepreg und Lack einzeln aus)
     g = hi - lo
     fl = g[:, 0] * g[:, 1]
@@ -223,10 +252,7 @@ def platine_einfuegen(roh: Rohmodell) -> Einfuhr:
     vo = (roh.volumen[rest] * ((lo[rest, 2] + hi[rest, 2]) / 2 > (unten + oben) / 2)).sum()
     if vo < 0.5 * roh.volumen[rest].sum() and len(rest):
         r = np.diag([1.0, -1.0, -1.0]) @ r
-        q = p @ r.T
-        lo[:], hi[:] = np.inf, -np.inf
-        np.minimum.at(lo, roh.koerper, q.min(1))
-        np.maximum.at(hi, roh.koerper, q.max(1))
+        lo, hi = _kaesten_gedreht(p, roh.ab, r)
         unten, oben = lo[schicht, 2].min(), hi[schicht, 2].max()
     m = (lo[haupt] + hi[haupt]) / 2
     basis = np.hstack([r, [[-m[0]], [-m[1]], [-oben]]])

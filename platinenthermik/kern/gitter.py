@@ -5,6 +5,7 @@ Längen in Metern. ``koerper`` enthält je Zelle die Nummer des Körpers oder -1
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -47,24 +48,47 @@ class Gitter:
 
 
 # ------------------------------------------------------------------ Linien
-def _ebenen(t, achse):
-    """Achsparallele Flächen eines Netzes: (Lage, Fläche)."""
-    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    a = np.linalg.norm(n, axis=1)
-    m = np.abs(n[:, achse]) > 0.9995 * np.maximum(a, 1e-30)
-    if not m.any():
-        return np.zeros(0), np.zeros(0)
-    l = np.round(t[m, 0, achse], 7)                              # noqa: E741
-    u, inv = np.unique(l, return_inverse=True)
-    return u, np.bincount(inv.ravel(), a[m] / 2)
+@njit(cache=True, nogil=True)
+def _vermessen(t):
+    """Umfang und Oberfläche eines Netzes, dazu je Achse die achsparallelen Flächen: (lo, hi, Fläche, Lagen (3, n), Flächen (3, n), Zahl (3,))."""
+    m = len(t)
+    lo, hi, ganz = np.full(3, np.inf), np.full(3, -np.inf), 0.0
+    lage, inhalt, zahl = np.empty((3, m)), np.empty((3, m)), np.zeros(3, np.int64)
+    for i in range(m):
+        for e in range(3):
+            for a in range(3):
+                lo[a], hi[a] = min(lo[a], t[i, e, a]), max(hi[a], t[i, e, a])
+        a0, a1, a2 = t[i, 1, 0] - t[i, 0, 0], t[i, 1, 1] - t[i, 0, 1], t[i, 1, 2] - t[i, 0, 2]
+        b0, b1, b2 = t[i, 2, 0] - t[i, 0, 0], t[i, 2, 1] - t[i, 0, 1], t[i, 2, 2] - t[i, 0, 2]
+        n = (abs(a1 * b2 - a2 * b1), abs(a2 * b0 - a0 * b2), abs(a0 * b1 - a1 * b0))
+        l = np.sqrt(n[0] ** 2 + n[1] ** 2 + n[2] ** 2)                                 # noqa: E741
+        ganz += l / 2
+        for a in range(3):
+            if n[a] > 0.9995 * l and l > 0:
+                lage[a, zahl[a]], inhalt[a, zahl[a]] = np.round(t[i, 0, a] * 1e7) / 1e7, l / 2
+                zahl[a] += 1
+    for a in range(3):                                                                 # gleiche Lagen zusammenfassen
+        if zahl[a] < 2:
+            continue
+        folge = np.argsort(lage[a, :zahl[a]])
+        u, v = lage[a, folge], inhalt[a, folge]
+        n = 0
+        for i in range(len(u)):
+            if n and u[i] == lage[a, n - 1]:
+                inhalt[a, n - 1] += v[i]
+            else:
+                lage[a, n], inhalt[a, n] = u[i], v[i]
+                n += 1
+        zahl[a] = n
+    return lo, hi, ganz, lage, inhalt, zahl
 
 
 def _linien(lagen, gewichte, pflicht, lo, hi, hmin, hmax):
     """Linien aus den Kandidaten auswählen (wichtige zuerst) und zu große Lücken füllen."""
-    fest = sorted(set(np.round([lo, hi, *pflicht], 8)))
+    fest = sorted({float(q) for q in np.round([lo, hi, *pflicht], 8)})
     for i in np.argsort(-np.asarray(gewichte)) if len(lagen) else ():
         p = float(lagen[i])
-        j = int(np.searchsorted(fest, p))
+        j = bisect_left(fest, p)
         if (j == 0 or p - fest[j - 1] >= hmin) and (j == len(fest) or fest[j] - p >= hmin):
             fest.insert(j, p)
     aus = [fest[0]]
@@ -223,10 +247,12 @@ def _netz_je_koerper(teile):
     for nr, t in enumerate(teile):
         if not t.aktiv or t.art == "kupfer":
             continue
+        folge = np.argsort(t.koerper, kind="stable") if (np.diff(t.koerper) < 0).any() else None
+        d = t.dreiecke if folge is None else t.dreiecke[folge]
+        ab = np.concatenate([[0], np.cumsum(np.bincount(t.koerper, minlength=len(t.volumen)))])
         for k in range(len(t.volumen)):
-            d = t.dreiecke[t.koerper == k]
-            if len(d) and t.volumen[k] > 1e-9:
-                yield nr, t, k, d * 1e-3
+            if ab[k + 1] > ab[k] and t.volumen[k] > 1e-9:
+                yield nr, t, k, d[ab[k]:ab[k + 1]] * 1e-3
 
 
 RANG = {"platine": 0, "gehaeuse": 1, "kuehlkoerper": 2, "bauteil": 3}
@@ -237,25 +263,26 @@ def baue_gitter(teile, zellen=160_000, melde=None) -> Gitter:
     netze = sorted(_netz_je_koerper(teile), key=lambda q: (RANG[q[1].art], -q[1].volumen[q[2]]))
     brett = next(q for q in netze if q[1].art == "platine")
     pa, pb = (x * 1e-3 for x in brett[1].kasten)
-    alle = np.concatenate([q[3].reshape(-1, 3) for q in netze])
-    lo, hi = alle.min(0), alle.max(0)
-    kand = []
+    netze = [(nr, t, k, np.ascontiguousarray(d)) for nr, t, k, d in netze]
+    masse = [_vermessen(q[3]) for q in netze]
+    los, his = np.array([m[0] for m in masse]), np.array([m[1] for m in masse])
+    lo, hi = los.min(0), his.max(0)
+    ganz = {id(q[1]): q[1].volumen.sum() for q in netze}
+    faktor = []
+    for _, t, k, _ in netze:
+        f = {"platine": 8.0, "gehaeuse": 1.0, "kuehlkoerper": 3.0, "bauteil": 4.0}[t.art]
+        if t.art == "bauteil" and (t.leistung or t.quelle):
+            f *= 5
+        faktor.append(f * (0.05 if t.volumen[k] < 0.05 * ganz[id(t)] else 1.0))
+    faktor, kand = np.array(faktor), []
     for ax in range(3):
-        l, g = [], []                                            # noqa: E741
-        for _, t, k, d in netze:
-            u, a = _ebenen(d, ax)
-            f = {"platine": 8.0, "gehaeuse": 1.0, "kuehlkoerper": 3.0, "bauteil": 4.0}[t.art]
-            if t.art == "bauteil" and (t.leistung or t.quelle):
-                f *= 5
-            if t.volumen[k] < 0.05 * t.volumen.sum():
-                f *= 0.05
-            p = d.reshape(-1, 3)[:, ax]
-            r = np.array([p.min(), p.max()])
-            q = np.delete(d.reshape(-1, 3), ax, 1)
-            hf = float(np.prod(q.max(0) - q.min(0)))
-            l.append(np.concatenate([u, r]))                     # noqa: E741
-            g.append(np.concatenate([a, [0.3 * hf, 0.3 * hf]]) * f)
-        kand.append((np.concatenate(l), np.concatenate(g)))
+        b, c = [i for i in range(3) if i != ax]
+        hf = 0.3 * (his[:, b] - los[:, b]) * (his[:, c] - los[:, c]) * faktor
+        zahl = [m[5][ax] for m in masse]
+        kand.append((np.concatenate([*(m[3][ax, :n] for m, n in zip(masse, zahl)), los[:, ax], his[:, ax]]),
+                     np.concatenate([*(m[4][ax, :n] * f for m, n, f in zip(masse, zahl, faktor)), hf, hf])))
+    flaechen = [m[2] for m in masse]
+    del masse
     dick = pb[2] - pa[2]
     # Platine in drei Schichten: Außenlage oben, Kern, Außenlage unten
     aussen = min(0.25e-3, dick / 3)
@@ -273,7 +300,7 @@ def baue_gitter(teile, zellen=160_000, melde=None) -> Gitter:
         if np.prod([len(a) - 1.0 for a in ab]) > 40 * zellen + 4e6 and lauf < 4:
             h *= 1.35
             continue
-        erg = _fuellen(netze, ab, teile, brett)
+        erg = _fuellen(netze, ab, teile, brett, flaechen)
         n = int((erg.bereich != 1).sum())
         if melde:
             melde(f"Gitter mit {n:,} Zellen".replace(",", " "))
@@ -289,20 +316,20 @@ def baue_gitter(teile, zellen=160_000, melde=None) -> Gitter:
     return erg
 
 
-def _fuellen(netze, ab, teile, brett) -> Gitter:
+def _fuellen(netze, ab, teile, brett, flaechen) -> Gitter:
     x, y, z = ab
     mx, my, mz = ((a[1:] + a[:-1]) / 2 for a in ab)
     # winziger Versatz, damit kein Prüfstrahl genau durch eine Dreieckskante läuft
     mx, my = mx + 1.37e-8, my + 2.91e-8
     nummer = np.full((len(mx), len(my), len(mz)), -1, np.int32)
     liste, wand = [], np.zeros(len(netze) + 1, bool)
+    ganz = {id(q[1]): q[1].volumen.sum() for q in netze}
     for n, (nr, t, k, d) in enumerate(netze):
-        f = np.linalg.norm(np.cross(d[:, 1] - d[:, 0], d[:, 2] - d[:, 0]), axis=1).sum() / 2
-        liste.append(Koerper(nr, k, t.stoff(k), float(t.volumen[k]) * 1e-9, float(f)))
+        liste.append(Koerper(nr, k, t.stoff(k), float(t.volumen[k]) * 1e-9, float(flaechen[n])))
         wand[n] = t.art == "gehaeuse"
         # Beinchen verdrängen kein Gehäuse ihres Bauteils, sonst zerfällt die Wärmequelle
-        _eintragen(np.ascontiguousarray(d), mx, my, mz, nummer, n, t.art == "bauteil" and t.volumen[k] < 0.35 * t.volumen.sum())
-    platine = netze.index(brett)
+        _eintragen(d, mx, my, mz, nummer, n, t.art == "bauteil" and t.volumen[k] < 0.35 * ganz[id(t)])
+    platine = next(i for i, q in enumerate(netze) if q[1].art == "platine")
     _spalte_schliessen(nummer, z, liste, teile, brett)
     frei = nummer < 0
     bereich = np.zeros(nummer.shape, np.int8)

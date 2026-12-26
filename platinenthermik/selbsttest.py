@@ -35,6 +35,16 @@ def laufen(datei=None) -> int:
         p = modell.platine_einfuegen(lade_im_prozess(b("Motorregler-Platine.stp")))
         assert len(p.teile) == 22 and p.teile[0].art == "platine"
         sage(f"STEP-Datei gelesen, {len(p.teile) - 1} Bauteile erkannt")
+        # der Weg für große Dateien: mehrere Prozesse, danach dasselbe Ergebnis wie am Stück
+        g = lade_im_prozess(b("Motorregler-Platine.stp"), wege=("pakete",))
+        assert [t.name for t in g.teile] == [t.name for t in p.roh.teile] and g.ersetzt == 0
+        assert np.allclose(g.volumen, p.roh.volumen, rtol=0.03, atol=1e-3)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as o:
+            q = os.path.join(o, "Fläche ohne Namen.stp")
+            _ohne_namen(q)
+            for weg in ("ganz", "pakete"):
+                assert abs(lade_im_prozess(q, wege=(weg,)).volumen[0] - 1920) < 0.1, weg
+        sage("Paketweises Einlesen und Teile ohne Namen geprüft")
         bild = waermebild.lade(b("Motorregler-Waermebild.jpg"))
         assert len(bild.marken) == 8 and bild.radiometrisch
         ecken, wie = ausrichten.vorschlag(bild, p.teile[0], p.teile)
@@ -88,6 +98,28 @@ def laufen(datei=None) -> int:
     except BaseException:  # noqa: BLE001
         sage("SELBSTTEST FEHLGESCHLAGEN\n" + traceback.format_exc())
         return 1
+
+
+def _ohne_namen(ziel):
+    """Quader mit eingefärbten Flächen ohne Namen, wie ihn fast jedes Platinenprogramm schreibt. Daran ist v1.0.0 abgestürzt."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.Quantity import Quantity_Color, Quantity_TypeOfColor
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFDoc import XCAFDoc_ColorType, XCAFDoc_DocumentTool
+
+    from .kern.step_lader import _flaechen
+    dok = TDocStd_Document(TCollection_ExtendedString("x"))
+    kasten = BRepPrimAPI_MakeBox(40.0, 30.0, 1.6).Shape()
+    XCAFDoc_DocumentTool.ShapeTool_s(dok.Main()).AddShape(kasten, False)
+    for f in _flaechen(kasten):
+        XCAFDoc_DocumentTool.ColorTool_s(dok.Main()).SetColor(f, Quantity_Color(0.0, 0.4, 0.1, Quantity_TypeOfColor.Quantity_TOC_sRGB),
+                                                              XCAFDoc_ColorType.XCAFDoc_ColorSurf)
+    w = STEPCAFControl_Writer()
+    w.Transfer(dok, STEPControl_StepModelType.STEPControl_AsIs)
+    w.Write(ziel)
 
 
 def fensterprobe(datei) -> int:
