@@ -1,0 +1,148 @@
+{
+  "format": "Waermebild-Studio-MK1",
+  "version": 1,
+  "bild": "Motorregler-Waermebild.jpg",
+  "params": {
+    "emissivity": 0.95,
+    "distance": 0.4,
+    "refl_temp": 23.0,
+    "atm_temp": 23.0,
+    "humidity": 0.45,
+    "ext_optics_temp": 20.0,
+    "ext_optics_trans": 1.0
+  },
+  "messungen": [
+    {
+      "kind": "spot",
+      "name": "Q1",
+      "x1": 189.2,
+      "y1": 98.3,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#ffffff",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000000"
+    },
+    {
+      "kind": "spot",
+      "name": "Q2",
+      "x1": 212.9,
+      "y1": 99.8,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#2dd4bf",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000001"
+    },
+    {
+      "kind": "spot",
+      "name": "Q3",
+      "x1": 186.9,
+      "y1": 127.3,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#fbbf24",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000002"
+    },
+    {
+      "kind": "spot",
+      "name": "Q4",
+      "x1": 209.6,
+      "y1": 128.2,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#60a5fa",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000003"
+    },
+    {
+      "kind": "spot",
+      "name": "U1",
+      "x1": 137.6,
+      "y1": 107.1,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#f472b6",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000004"
+    },
+    {
+      "kind": "spot",
+      "name": "L1",
+      "x1": 142.6,
+      "y1": 166.2,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#a3e635",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000005"
+    },
+    {
+      "kind": "spot",
+      "name": "R1",
+      "x1": 239.1,
+      "y1": 114.4,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#ffffff",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000006"
+    },
+    {
+      "kind": "spot",
+      "name": "D1",
+      "x1": 172.2,
+      "y1": 174.2,
+      "x2": 0.0,
+      "y2": 0.0,
+      "color": "#2dd4bf",
+      "local_emissivity": null,
+      "show": [
+        "max"
+      ],
+      "markers": true,
+      "uid": "0000000007"
+    }
+  ],
+  "differenzen": [],
+  "palette": "Eisen",
+  "auto_bereich": true,
+  "bereich_min": 0.0,
+  "bereich_max": 0.0,
+  "isotherme": {
+    "mode": "aus",
+    "low": 30.0,
+    "high": 40.0,
+    "color": "#2dd4bf"
+  },
+  "notiz": ""
+}

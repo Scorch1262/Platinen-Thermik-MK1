@@ -1,1 +1,151 @@
 # Platinen-Thermik-MK1
+
+Lokales Programm für Windows und Mac, das simuliert, wie warm eine Platine wird: offen, mit Kühlkörper, im Gehäuse, mit Lüfter oder bei wechselnder
+Außentemperatur. Grundlage sind die STEP-Datei der Platine und ein Wärmebild mit benannten Messpunkten, zum Beispiel aus
+Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
+
+**Version 1.0.0**
+
+![Erwärmung im Gehäuse mit Luftströmung](docs/animation.gif)
+
+## Was das Programm macht
+
+1. **Platine laden.** Aus der STEP-Datei erkennt es die Platine und alle Bauteile mit ihren Kennzeichen (U1, Q3, L1 …), egal wie die Platine im CAD liegt.
+2. **Wärmebild dazuladen.** Heißt ein Messpunkt wie ein Bauteil, richtet sich das Bild von selbst auf der Platine aus. Sonst hilft der Umriss der warmen Platine
+   oder du ziehst die vier Ecken zurecht.
+3. **Verlustleistungen berechnen.** Aus dem Wärmebild rechnet das Programm zurück, wie viel Watt jedes Bauteil abgibt.
+4. **Kühlkörper und Gehäuse dazustellen**, Material und Umgebung wählen.
+5. **Simulieren**: Endzustand, Erwärmung über die Zeit, Luftströmung und Wärmefluss als Animation, Temperatur an jeder beliebigen Stelle.
+
+![Übersicht](docs/uebersicht.png)
+
+## Funktionen
+
+**Platine**
+- FR4, High-Tg, CEM, Polyimid, Rogers, Teflon, Alu- und Kupferkern, Keramik
+- Kupfer 18, 35, 70, 105, 140 oder 210 µm, 1 bis 10 Lagen, Flächenanteil je Seite, Durchkontaktierungen
+- Enthält die STEP-Datei Leiterbahnen, nimmt das Programm deren wirklichen Verlauf
+
+**Wärmebild**
+- Radiometrische FLIR-Bilder mit echten Temperaturen
+- Messpunkte aus Wärmebild-Studio MK1 oder direkt aus der Kamera, im Programm verschiebbar, umbenennbar und neu anlegbar
+- Gewöhnliche JPEG- und PNG-Bilder über die Farbskala: Palette erkennen oder Farbbalken markieren, Grenztemperaturen eintragen
+- Anzeige auf dem 3D-Modell: gemessen, nachgerechnet und die Abweichung dazwischen
+
+> **Wichtig:** Wärmebild-Studio speichert die Messpunkte nicht im JPEG, sondern in der Datei `Bild.jpg.wbs.json` daneben. Beide Dateien müssen im selben Ordner
+> liegen, dann werden die Messpunkte automatisch übernommen.
+
+![Wärmebild auf die Platine ausrichten](docs/waermebild.png)
+
+**Kühlkörper und Gehäuse**
+- Beliebig viele STEP-Dateien mit eigenem Material: Alu blank oder eloxiert, Kupfer, Stahl, PLA, PETG, ABS, PA6, PC und viele mehr, dazu eigene Werkstoffe
+- Aufsetzen auf ein Bauteil per Liste oder Klick, danach fein verschieben und drehen. Teile aus derselben CAD-Baugruppe sitzen sofort richtig
+- Übergang wählbar: Wärmeleitpaste, Pad, Kleber, Glimmer, verschraubt, lose
+- Innenraum: Luft, Vergussmasse, Schaumstoff oder Vakuum
+
+**Umgebung**
+- Feste Außentemperatur oder Verlauf über die Zeit: Punkte ziehen, Tabelle, CSV-Datei oder Vorlage, auch wiederholt
+- Verbauort: ruhende Luft, enger Raum, Luftstrom mit Geschwindigkeit und Richtung, thermisch isoliert, Vakuum, unter Wasser
+- Einbaulage liegend, hochkant oder über Kopf, Unterseite frei, aufliegend, verschraubt oder auf einer Kühlplatte
+- Leistung dauernd oder als Verlauf, zum Beispiel für Schaltbetrieb
+
+**Auswertung**
+- Temperatur, Luftströmung, Wärmefluss, Wärmestromdichte und frei verschiebbarer Schnitt, alles über die Zeit animiert
+- Messpunkte per Klick oder über Koordinaten: auf Oberflächen, im Inneren und in der Luft
+- Verläufe als Diagramm, Tabelle aller Bauteile mit Reserve bis zur zulässigen Temperatur, Wärmebilanz
+- Ausgabe als Video (MP4, MOV), Bild, PDF-Bericht und CSV. Projekte werden mit allen Dateien in einer `.thermik`-Datei gespeichert
+
+| | |
+|---|---|
+| ![Gehäuse](docs/gehaeuse.png) | ![Schnitt](docs/schnitt.png) |
+| Luftströmung im geschlossenen Gehäuse | Schnitt durch Platine, Kühlkörper und Luft |
+| ![Wärmefluss](docs/waermefluss.png) | ![Verläufe](docs/verlauf.png) |
+| Weg der Wärme durch die Platine | Erwärmung über die Zeit |
+
+## Erste Schritte
+
+Links **Beispiel laden** → *Motorregler mit Wärmebild*, dann **Leistungen aus dem Bild berechnen** und **Simulation starten**.
+Beim allerersten Start übersetzt das Programm im Hintergrund seine Rechenfunktionen. Das dauert je nach Rechner bis zu einer Minute, danach entfällt es.
+
+| Aktion | Bedienung |
+|---|---|
+| Ansicht drehen / verschieben / zoomen | linke Maustaste / mittlere Maustaste / Mausrad |
+| Bauteil auswählen, Leistung und Material ändern | Klick in der 3D-Ansicht, dann rechts unter „Auswahl“ |
+| Fühler setzen | **+ Messpunkt**, dann klicken. Bei eingeschaltetem **Schnitt** auch im Inneren und in der Luft |
+| Dateien öffnen | ins Fenster ziehen: STEP, Wärmebild, `.wbs.json`, `.thermik` |
+| Projekt neu / öffnen / speichern | `Strg+N` / `Strg+O` / `Strg+S` |
+
+### Gute Ergebnisse aus dem Wärmebild
+
+- Platine möglichst senkrecht von oben aufnehmen, bis sich die Temperaturen nicht mehr ändern (meist 15 bis 30 Minuten), ohne Luftzug.
+- **Luft bei Aufnahme** richtig eintragen. Ein Grad Fehler verschiebt die ermittelte Gesamtleistung um einige Prozent.
+- Blankes Metall (Elko-Becher, Lötflächen, blanke Kühlkörper) spiegelt und zeigt falsche Werte. Mattes Klebeband oder ein Tupfer Lack hilft. Solche Bauteile
+  berücksichtigt das Programm nur, wenn ein Messpunkt darauf liegt.
+- Ist die gesamte Verlustleistung bekannt (Leistung rein minus Leistung raus), trage sie unter **Verlust gesamt** ein. Dann gleicht das Programm zusätzlich den
+  Wärmeübergang an die Luft ab.
+- Kupferdicke und Kupferflächen beeinflussen das Ergebnis am stärksten. Bitte zuerst einstellen, dann rechnen.
+
+## Wie genau ist das?
+
+Das Programm löst die Wärmeleitung in allen Körpern auf einem Gitter, das sich an die Bauteilkanten anpasst. Dazu kommen Übergangswiderstände, Strahlung mit
+Sichtfaktoren und die üblichen Fachformeln für den Wärmeübergang an die Luft. Die automatischen Tests vergleichen mit Lösungen, die sich von Hand ausrechnen lassen:
+
+| Prüfung | Abweichung |
+|---|---|
+| Mittlere Erwärmung einer gleichmäßig beheizten Platte | unter 1 % |
+| Temperaturabfall entlang eines Kupferstreifens (Rippe) | unter 3 % |
+| Aufheizkurve einer Platte über drei Zeitkonstanten | unter 1,2 % des Hubs |
+| Strahlung im Vakuum | unter 0,5 K |
+| Energiebilanz im Endzustand | unter 0,2 % |
+| Bekannte Leistungen aus dem Beispielbild zurückgerechnet | Summe unter 1 %, einzelne Bauteile meist unter 5 % |
+
+Das Beispielbild ist mit demselben Rechenmodell erzeugt, die letzte Zeile zeigt also den günstigsten Fall. **Ein Vergleich mit einer echten, vermessenen Platine
+steht noch aus.** Bei echten Aufbauten sind 10 bis 20 % Abweichung in der Erwärmung realistisch, weil Kupferbild, Emissionsgrad und Luftbewegung nie genau bekannt sind.
+
+Was das Programm nicht kann:
+
+- Es zeigt die Temperatur des Bauteilgehäuses, nicht die der Sperrschicht. Dafür kommt der Wert R<sub>thJC</sub> aus dem Datenblatt mal Leistung dazu.
+- Bauteile bestehen aus einem Ersatzwerkstoff für Gehäuse und Innenleben, nicht aus ihrem wirklichen Aufbau.
+- Die Luftströmung ist für Bild, Lufttemperatur und Gehäuseluft gedacht. Der Wärmeübergang außen kommt aus den Fachformeln, weil das Strömungsgitter die dünne
+  Grenzschicht nicht auflöst, vor allem an waagrechten Flächen.
+- Zulässige Temperaturen sind Richtwerte. Maßgeblich ist immer das Datenblatt.
+
+## exe und Mac-App bauen (GitHub Actions)
+
+1. Den Inhalt dieser ZIP in ein GitHub-Repository kopieren, **auch den Ordner `.github`**. Unter macOS und Linux ist er versteckt.
+2. Jeder Push auf `main` prüft die Rechnung, baut `Platinen-Thermik-MK1.exe` und die Mac-App (Apple-Chip) und testet beide.
+3. Danach entsteht automatisch ein **Release** mit den fertigen Dateien. Nummer und Text kommen aus `platinenthermik/__init__.py` und `CHANGELOG.md`.
+
+Ohne Internet auf dem Windows-Rechner geht es mit dem [Offline-Build-Kit](Offline-Build-Kit/ANLEITUNG.md).
+
+**Mac:** Die App ist nicht bei Apple angemeldet. Beim ersten Start meldet macOS einen unbekannten Entwickler: *Systemeinstellungen → Datenschutz & Sicherheit →
+Dennoch öffnen*.
+
+## Aus dem Quelltext starten
+
+```bash
+pip install -r requirements.txt
+python run.py
+python -m pytest -q tests                      # Prüfungen
+python tools/beispiele_erzeugen.py             # Beispielplatine, Kühlkörper und Gehäuse neu erzeugen
+python tools/beispielbild_erzeugen.py          # passendes Wärmebild neu rechnen
+```
+
+Python 3.11 oder 3.12.
+
+```
+platinenthermik/
+  kern/   step_lader, modell        STEP lesen, Platine und Bauteile erkennen, Teile platzieren
+          gitter, waerme, mehrgitter  Rechengitter, Wärmerechnung, Gleichungslöser
+          umgebung, stroemung       Wärmeübergang an die Luft, Luftströmung
+          flir, waermebild          Wärmebilder und Messpunkte
+          ausrichten, quellen       Bild auf die Platine legen, Leistungen zurückrechnen
+          rechnung, projekt         Ablauf der Simulation, Projektdatei
+          werkstoffe, kurve         Werkstoffdaten, Verläufe über die Zeit
+  ui/     fenster, ansicht3d, bildansicht, bauteiltabelle, diagramm, kurveneditor, video, bericht
+beispiele/  tests/  tools/  docs/  assets/  Offline-Build-Kit/  .github/workflows/
+```
+
+## Lizenz
+
+GPL 3, siehe [LICENSE](LICENSE). Verwendete Bausteine stehen in [LIZENZEN.md](LIZENZEN.md).

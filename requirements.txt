@@ -1,0 +1,10 @@
+# Laufzeit-Abhängigkeiten von Platinen-Thermik-MK1 (Python 3.11 oder 3.12)
+numpy==2.4.6
+scipy==1.17.1
+numba==0.68.1                      # übersetzt die Wärme- und Strömungsrechnung in Maschinencode
+pyamg==5.4.1                       # Mehrgitter für große Gleichungssysteme
+pillow==13.0.0                     # Wärmebilder lesen
+cadquery-ocp-novtk==8.0.1.1.0      # Open CASCADE: STEP-Dateien lesen
+vtk==9.6.2                         # 3D-Darstellung
+PySide6-Essentials==6.10.3         # Programmfenster (Qt)
+av==18.1.1                         # Videodateien schreiben (FFmpeg mit H.264)
