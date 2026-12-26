@@ -19,21 +19,25 @@ from .diagramm import Zeitdiagramm
 
 def bedingungen(e) -> list:
     """Eingaben als (Bezeichnung, Wert)."""
-    a, u = e.auftrag.aufbau, e.auftrag.umgebung
-    lo, hi = e.teile[e.netz.brett].kasten
-    k = u.temperatur
-    lagen = f"{a.lagen} Lage{'n' if a.lagen > 1 else ''}, außen {z(a.kupfer_um, 0)} µm" + (f", innen {z(a.kupfer_innen_um, 0)} µm" if a.lagen > 2 else "")
-    if e.netz.kupfer_aus_datei:
-        deck = "Leiterbahnen aus der STEP-Datei"
-    else:
-        deck = f"oben {z(a.deckung_oben * 100, 0)} %" + (f", unten {z(a.deckung_unten * 100, 0)} %" if a.lagen > 1 else "") + (f", innen {z(a.deckung_innen * 100, 0)} %" if a.lagen > 2 else "")
+    u, k = e.auftrag.umgebung, e.auftrag.umgebung.temperatur
+    w = []
+    for n in e.netz.bretter:
+        a, (lo, hi) = e.netz.aufbau_von(n), e.teile[n].kasten
+        name = e.teile[n].name if len(e.netz.bretter) > 1 else "Platine"
+        lagen = f"{a.lagen} Lage{'n' if a.lagen > 1 else ''}, außen {z(a.kupfer_um, 0)} µm" + (f", innen {z(a.kupfer_innen_um, 0)} µm" if a.lagen > 2 else "")
+        if e.netz.kupfer_aus_datei:
+            deck = "Leiterbahnen aus der STEP-Datei"
+        else:
+            deck = f"oben {z(a.deckung_oben * 100, 0)} %" + (f", unten {z(a.deckung_unten * 100, 0)} %" if a.lagen > 1 else "") + (f", innen {z(a.deckung_innen * 100, 0)} %" if a.lagen > 2 else "")
+        w += [(name, f"{z(hi[0] - lo[0], 1)} × {z(hi[1] - lo[1], 1)} × {z(hi[2] - lo[2], 2)} mm, {a.traeger}"), ("Kupfer", lagen), ("Kupferflächen", deck)]
+    for p, q, g in e.netz.stege:
+        w.append((f"{e.teile[p].name} – {e.teile[q].name}", f"über Steckverbinder verbunden, {z(g * 1e3, 0)} mW je Kelvin über die Stifte"))
     ort = um.ORTE[u.ort][0]
     if u.ort == "luftstrom":
         ort += f", {z(u.tempo, 1)} m/s {um.RICHTUNGEN[u.richtung][0]}"
     elif u.ort == "isoliert":
         ort += f", {z(u.daemm_dicke, 0)} mm mit {z(u.daemm_k, 3)} W/(m K)"
-    w = [("Platine", f"{z(hi[0] - lo[0], 1)} × {z(hi[1] - lo[1], 1)} × {z(hi[2] - lo[2], 2)} mm, {a.traeger}"), ("Kupfer", lagen), ("Kupferflächen", deck),
-         ("Umgebungstemperatur", grad(k(0)) if k.fest else f"Verlauf {z(min(k.wert), 0)} bis {z(max(k.wert), 0)} °C über {dauer(k.periode or k.zeit[-1])}"),
+    w += [("Umgebungstemperatur", grad(k(0)) if k.fest else f"Verlauf {z(min(k.wert), 0)} bis {z(max(k.wert), 0)} °C über {dauer(k.periode or k.zeit[-1])}"),
          ("Verbauort", ort), ("Einbaulage", um.LAGEN[u.lage][0]), ("Unterseite", um.AUFLAGEN[u.auflage][0])]
     for t in e.teile:
         if t.art in ("kuehlkoerper", "gehaeuse"):
@@ -61,7 +65,7 @@ def csv_schreiben(f, pfad):
         w.writerow(["Teil", "Leistung [W]", "Werkstoff", "am Ende [°C]", "höchstens [°C]", "zulässig [°C]"])
         for i, t in enumerate(e.teile):
             if np.isfinite(e.hoechst_ende[i]):
-                w.writerow([t.name, k(t.leistung, 4), t.werkstoff if t.art != "platine" else e.auftrag.aufbau.traeger, k(e.hoechst_ende[i]), k(s[i]), k(t.grenze, 0)])
+                w.writerow([t.name, k(t.leistung, 4), t.werkstoff if t.art != "platine" else (t.aufbau or e.auftrag.aufbau).traeger, k(e.hoechst_ende[i]), k(s[i]), k(t.grenze, 0)])
         w.writerow([])
         nach = {t.nr: i for i, t in enumerate(f.p.teile)}
         spalten = [(q.name, e.verlauf(np.array(q.ort) * 1e-3, nach.get(q.teil))) for q in f.p.fuehler]
@@ -116,7 +120,7 @@ def pdf_schreiben(f, pfad):
         t = e.teile[i]
         res = t.grenze - s[i]
         fa, ze = ("#C62828", "✕") if res < 0 else ("#B26A00", "!") if res < 10 else ("#1E8E4E", "✓")
-        zeilen.append((t_(t.name), watt(t.leistung) if t.leistung else "", t_(t.werkstoff if t.art != "platine" else e.auftrag.aufbau.traeger), z(e.hoechst_ende[i], 1), z(s[i], 1),
+        zeilen.append((t_(t.name), watt(t.leistung) if t.leistung else "", t_(t.werkstoff if t.art != "platine" else (t.aufbau or e.auftrag.aufbau).traeger), z(e.hoechst_ende[i], 1), z(s[i], 1),
                        z(t.grenze, 0), f'<span style="color:{fa}">{ze} {z(res, 0)}</span>'))
     nach = {t.nr: i for i, t in enumerate(f.p.teile)}
     mess = {m.name: f.p.bild.wert(m) for m in f.p.bild.marken} if f.p.bild else {}

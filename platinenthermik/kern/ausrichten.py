@@ -32,8 +32,17 @@ def abbilden(h, p) -> np.ndarray:
     return q[:, :2] / q[:, 2:]
 
 
+def rahmenkasten(platine):
+    """Umfang einer Platine oder mehrerer verbundener. Senkrecht stehende zählen nicht mit, von oben sind sie nur ein Strich."""
+    liste = platine if isinstance(platine, (list, tuple)) else [platine]
+    liegend = [t for t in liste if t.normale is None or abs(t.normale[2]) > 0.5] or liste
+    k = [t.kasten for t in liegend]
+    return np.min([q[0] for q in k], 0), np.max([q[1] for q in k], 0)
+
+
 def platinenecken(platine) -> np.ndarray:
-    a, b = platine.kasten
+    """Ecken des Rahmens um die Platine (oder eine Liste von Platinen)."""
+    a, b = rahmenkasten(platine)
     return np.array([[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]])
 
 
@@ -89,53 +98,88 @@ def aus_paaren(welt, bild, ecken_welt, seite=1):
     return best, fehler
 
 
-def umriss(temps):
-    """Ecken des kleinsten Rechtecks um den warmen Bereich, oder None."""
+def umrisse(temps) -> list:
+    """Rechtecke um das Warme im Bild für verschiedene Schwellen: Liste (Ecken, Maske des warmen Bereichs).
+
+    Zwei verbundene Platinen sind im Bild oft zwei getrennte Flecken und eine große Platine ist weitab der Bauteile kaum wärmer als der Tisch.
+    Deshalb kommen neben dem größten Fleck auch alle zusammen und Schwellen bis dicht über das Rauschen in Frage.
+    """
     from scipy.ndimage import binary_closing, binary_opening, gaussian_filter, label
     from scipy.spatial import ConvexHull
     t = gaussian_filter(np.asarray(temps, float), max(min(temps.shape) / 160, 0.7))
     r = max(min(t.shape) // 25, 2)
     rand = np.concatenate([t[:r].ravel(), t[-r:].ravel(), t[:, :r].ravel(), t[:, -r:].ravel()])
     grund = float(np.median(rand))
+    rauschen = 1.48 * float(np.median(np.abs(rand - grund)))
     hub = float(np.percentile(t, 99.5)) - grund
     if hub < 1.5:
-        return None
-    best = None
-    for anteil in (0.10, 0.16, 0.24):
+        return []
+    aus = []
+    for anteil in (0.02, 0.035, 0.06, 0.10, 0.16, 0.24):
+        if anteil * hub < 4 * rauschen and anteil < 0.1:
+            continue
         m = binary_opening(binary_closing(t > grund + anteil * hub, iterations=2), iterations=2)
         l, n = label(m)                                     # noqa: E741
         if not n:
             continue
-        g = np.bincount(l.ravel())[1:]
-        q = np.argwhere(l == 1 + int(np.argmax(g)))[:, ::-1] + 0.5
-        if len(q) < 0.02 * t.size:
-            continue
-        h = q[ConvexHull(q).vertices]
-        k = np.diff(np.vstack([h, h[:1]]), axis=0)
-        bestes = None
-        for w in np.unique(np.round(np.arctan2(k[:, 1], k[:, 0]) % (np.pi / 2), 3)):
-            c, s = np.cos(w), np.sin(w)
-            p = h @ np.array([[c, -s], [s, c]])
-            a, b = p.min(0), p.max(0)
-            f = float(np.prod(b - a))
-            if bestes is None or f < bestes[0]:
-                e = np.array([[a[0], b[1]], [b[0], b[1]], [b[0], a[1]], [a[0], a[1]]]) @ np.array([[c, s], [-s, c]])
-                bestes = f, e
-        fuelle = len(q) / bestes[0]                         # 1 = der warme Bereich ist wirklich rechteckig
-        am_rand = (q.min(0) < 2).any() or q[:, 0].max() > t.shape[1] - 2 or q[:, 1].max() > t.shape[0] - 2
-        wert = fuelle - 0.3 * am_rand
-        if best is None or wert > best[0] + 0.02:
-            best = wert, bestes[1]
-    return None if best is None else best[1]
+        g = np.bincount(l.ravel())
+        g[0] = 0
+        gross = np.flatnonzero(g >= max(0.04 * g.max(), 0.002 * t.size))
+        for wahl in ([int(np.argmax(g))], gross)[:1 + (len(gross) > 1)]:
+            maske = np.isin(l, wahl)
+            if maske.sum() < 0.02 * t.size:
+                continue
+            q = np.argwhere(maske)[:, ::-1] + 0.5
+            h = q[ConvexHull(q).vertices]
+            k = np.diff(np.vstack([h, h[:1]]), axis=0)
+            bestes = None
+            for w in np.unique(np.round(np.arctan2(k[:, 1], k[:, 0]) % (np.pi / 2), 3)):
+                c, s = np.cos(w), np.sin(w)
+                p = h @ np.array([[c, -s], [s, c]])
+                a, b = p.min(0), p.max(0)
+                f = float(np.prod(b - a))
+                if bestes is None or f < bestes[0]:
+                    bestes = f, np.array([[a[0], b[1]], [b[0], b[1]], [b[0], a[1]], [a[0], a[1]]]) @ np.array([[c, s], [-s, c]])
+            aus.append((bestes[1], maske))
+    return aus
 
 
-def nachfuehren(ecken, temps) -> np.ndarray:
-    """Ecken so verschieben, dass die Ränder genau auf dem Temperatursprung zwischen warmer Platine und Hintergrund liegen."""
+def _deckung(ecken, maske, liegend, ew) -> float:
+    """Wie gut decken sich die Platinen mit dem warmen Bereich? 1 = genau, 0 = gar nicht (Schnittfläche durch Gesamtfläche)."""
+    y, x = (np.linspace(0, n - 1, 90).astype(int) for n in maske.shape)
+    gx, gy = np.meshgrid(x, y)
+    p = abbilden(np.linalg.inv(homographie(ew, ecken)), np.stack([gx.ravel() + 0.5, gy.ravel() + 0.5], 1))
+    drin = np.zeros(len(p), bool)
+    for t in liegend:
+        a, b = t.kasten
+        drin |= (p >= a[:2]).all(1) & (p <= b[:2]).all(1)
+    warm = maske[gy.ravel(), gx.ravel()]
+    return float((drin & warm).sum() / max((drin | warm).sum(), 1))
+
+
+def _randmaske(liegend, ew) -> np.ndarray:
+    """Wo liegt am Rahmen wirklich eine Platine? (4 Kanten, 40 Stellen). Bei versetzten Platinen bleiben Lücken."""
+    s = (np.arange(40) + 0.5) / 40
+    p = ew[:, None] + (np.roll(ew, -1, 0) - ew)[:, None] * s[None, :, None]
+    p = p + 0.02 * (ew.mean(0) - p)
+    aus = np.zeros(p.shape[:2], bool)
+    for t in liegend:
+        a, b = t.kasten
+        aus |= ((p >= a[:2]) & (p <= b[:2])).all(2)
+    return aus
+
+
+def nachfuehren(ecken, temps, maske=None) -> np.ndarray:
+    """Ecken so verschieben, dass die Ränder genau auf dem Temperatursprung zwischen warmer Platine und Hintergrund liegen.
+
+    maske: (4, 40) Stellen der vier Kanten, an denen eine Platine den Rahmen berührt; nur sie zählen.
+    """
     from scipy.ndimage import gaussian_filter, map_coordinates
     t = gaussian_filter(np.asarray(temps, float), 0.6)
     e0 = np.asarray(ecken, float)
-    gr = float(np.linalg.norm(np.ptp(e0, 0)))
+    gr, hub = float(np.linalg.norm(np.ptp(e0, 0))), max(float(np.ptp(t)), 1e-6)
     s = (np.arange(40) + 0.5) / 40
+    wo = np.ones((4, 40), bool) if maske is None or not maske.any(1).all() else maske
 
     def guete(e):
         a, b = e, np.roll(e, -1, 0)
@@ -147,7 +191,8 @@ def nachfuehren(ecken, temps) -> np.ndarray:
         d = 1.6
         innen, aussen = p - n[:, None] * d, p + n[:, None] * d
         w = [map_coordinates(t, [q[..., 1].ravel() - 0.5, q[..., 0].ravel() - 0.5], order=1, mode="nearest").reshape(p.shape[:2]) for q in (innen, aussen)]
-        return float(np.minimum(w[0] - w[1], 0.25 * max(np.ptp(t), 1e-6)).mean())
+        # der kleine Abzug hält Ecken fest, an denen gar kein Temperatursprung ist (kalte zweite Platine); sonst wandern sie im Rauschen
+        return float(np.minimum(w[0] - w[1], 0.25 * hub)[wo].mean()) - 0.02 * hub * float(np.linalg.norm(e - e0, axis=1).mean()) / (0.1 * gr)
     e, wert = e0.copy(), guete(e0)
     for h in (0.03 * gr, 0.015 * gr, 0.007 * gr, 1.0, 0.5, 0.25):
         for _ in range(12):
@@ -176,64 +221,138 @@ def spiegeln(ecken) -> np.ndarray:
     return np.asarray(ecken)[[1, 0, 3, 2]]
 
 
-def _guete(ecken, bild, platine, teile, seite):
+def seite_aus_ecken(ecken) -> int:
+    """Welche Seite der Platine der Rahmen zeigt: 1 oben, -1 unten. Von unten gesehen laufen die Ecken andersherum."""
+    x, y = np.asarray(ecken, float).T
+    return 1 if float(x @ np.roll(y, -1) - np.roll(x, -1) @ y) < 0 else -1
+
+
+def andere_seite(ecken, bild, platine, teile, seite) -> np.ndarray:
+    """Derselbe Rahmen im Bild, aber für die Seite ``seite``. Von den vier möglichen Drehungen gewinnt die, zu der die Bauteile am besten passen."""
+    if seite_aus_ecken(ecken) == seite:
+        return np.asarray(ecken, float)
+    e, ew = spiegeln(ecken), platinenecken(platine)
+    soll = np.ptp(ew[:, 0]) / np.ptp(ew[:, 1])
+
+    erw = _Erwartung(platine, teile, seite)
+
+    def wert(k):
+        ist = np.linalg.norm(k[1] - k[0]) / max(np.linalg.norm(k[2] - k[1]), 1e-9)
+        return _guete(k, bild, erw) - 4 * abs(np.log(ist / soll))
+    return max((drehen(e, n) for n in range(4)), key=wert)
+
+
+class _Erwartung:
+    """Wo sollte es auf der Platine warm sein, und wo sitzen von der gewählten Seite gesehen Bauteile? Gilt für jede Lage des Rahmens."""
+
+    def __init__(self, platine, teile, seite):
+        from .modell import sitzt_auf
+        self.ew = platinenecken(platine)
+        self.bretter = [t for t in teile if t.art == "platine"]
+        self.seite = seite
+        a, b = self.ew.min(0), self.ew.max(0)
+        gx, gy = np.meshgrid(np.linspace(a[0], b[0], 60), np.linspace(a[1], b[1], 60))
+        self.p = np.stack([gx.ravel(), gy.ravel()], 1)
+        self.warm, vorn = np.zeros(len(self.p)), []
+        for k in teile:
+            if k.art != "bauteil":
+                continue
+            c, d = k.kasten
+            g = {"Leistungshalbleiter": 1.0, "Spule (Ferrit)": 0.7, "IC-Gehäuse (Epoxid)": 0.7, "LED-Gehäuse": 0.8,
+                 "Steckverbinder": -0.6, "Elektrolytkondensator": -0.3}.get(k.werkstoff, 0.1)
+            r = np.maximum(np.maximum(c[0] - self.p[:, 0], self.p[:, 0] - d[0]), np.maximum(c[1] - self.p[:, 1], self.p[:, 1] - d[1]))
+            if sitzt_auf(k, self.bretter, seite):
+                vorn.append((c, d))
+                self.warm += g * np.exp(-np.maximum(r, 0) / 6)
+            else:                                           # was auf der abgewandten Seite sitzt, heizt die Platine davor, nur verwaschener
+                self.warm += 0.5 * max(g, 0) * np.exp(-np.maximum(r, 0) / 9)
+        self.kasten = np.array(vorn).reshape(-1, 2, 3)
+
+    def auf_teil(self, p) -> bool:
+        from .modell import brett_unter
+        b = brett_unter(self.bretter, *p, self.seite)
+        k = self.kasten
+        hoch = k[:, 1, 2] if self.seite > 0 else -k[:, 0, 2]
+        ab = -np.inf if b is None else b.kasten[1][2] if self.seite > 0 else -b.kasten[0][2]
+        return bool(((k[:, 0, :2] <= p) & (k[:, 1, :2] >= p)).all(1)[hoch > ab + 0.05].any())
+
+
+def _guete(ecken, bild, erw: _Erwartung) -> float:
     """Wie gut passen warme Stellen und Messpunkte zu den Bauteilen?"""
-    from .modell import teil_unter
-    ew = platinenecken(platine)
-    h = homographie(ew, ecken)
+    h = homographie(erw.ew, ecken)
     ih = np.linalg.inv(h)
     wert = 0.0
+    a, b = erw.ew.min(0), erw.ew.max(0)
     for m in bild.marken:
         p = abbilden(ih, [bild.ort(m)])[0]
-        t = teil_unter(teile, *p, seite)
-        wert += 0.6 if t is not None else (-0.4 if (p < ew.min(0) - 1).any() or (p > ew.max(0) + 1).any() else 0.0)
-    a, b = platine.kasten
-    gx, gy = np.meshgrid(np.linspace(a[0], b[0], 60), np.linspace(a[1], b[1], 60))
-    p = np.stack([gx.ravel(), gy.ravel()], 1)
-    q = abbilden(h, p).astype(int)
+        wert += 0.6 if erw.auf_teil(p) else (-0.4 if (p < a - 1).any() or (p > b + 1).any() else 0.0)
+    q = abbilden(h, erw.p).astype(int)
     hh, bb = bild.temps.shape
     t = bild.temps[np.clip(q[:, 1], 0, hh - 1), np.clip(q[:, 0], 0, bb - 1)]
-    erw = np.zeros(len(p))
-    for k in teile:
-        if k.art != "bauteil":
-            continue
-        c, d = k.kasten
-        if (d[2] < 0.05) if seite > 0 else (c[2] > platine.kasten[0][2] - 0.05):
-            continue
-        g = {"Leistungshalbleiter": 1.0, "Spule (Ferrit)": 0.7, "IC-Gehäuse (Epoxid)": 0.7, "LED-Gehäuse": 0.8,
-             "Steckverbinder": -0.6, "Elektrolytkondensator": -0.3}.get(k.werkstoff, 0.1)
-        r = np.maximum(np.maximum(c[0] - p[:, 0], p[:, 0] - d[0]), np.maximum(c[1] - p[:, 1], p[:, 1] - d[1]))
-        erw += g * np.exp(-np.maximum(r, 0) / 6)
-    if erw.std() > 1e-6 and t.std() > 1e-6:
-        wert += 3 * float(np.corrcoef(erw, t)[0, 1])
+    if erw.warm.std() > 1e-6 and t.std() > 1e-6:
+        wert += 3 * float(np.corrcoef(erw.warm, t)[0, 1])
     return wert
+
+
+def seite_vorschlag(bild, platine, teile) -> tuple[int, str]:
+    """Welche Seite zeigt das Wärmebild? Liefert (1 oder -1, Begründung). Ohne klaren Hinweis die Bestückungsseite."""
+    from .modell import sitzt_auf
+    bretter = [t for t in teile if t.art == "platine"]
+    paare = paare_nach_namen(bild.marken, teile)
+    # Ab drei Punkten, die nicht auf einer Linie liegen, verrät ihre Anordnung die Seite: Von unten gesehen ist sie gespiegelt.
+    # Zwei Punkte passen immer, dann muss sich der Rahmen aber noch mit dem warmen Bereich decken.
+    if len({id(t) for _, t in paare}) >= 2:
+        ew, w, b = platinenecken(platine), np.array([t.mitte[:2] for _, t in paare]), np.array([bild.ort(m) for m, _ in paare])
+        f = {s: aus_paaren(w, b, ew, s) for s in (1, -1)}
+        if all(f.values()):
+            gut, schlecht = sorted((1, -1), key=lambda s: f[s][1])
+            if f[schlecht][1] > 2.5 * f[gut][1] + 4:
+                return gut, "an der Anordnung der benannten Messpunkte erkannt"
+            liste = platine if isinstance(platine, (list, tuple)) else [platine]
+            liegend = [t for t in liste if t.normale is None or abs(t.normale[2]) > 0.5] or liste
+            masken = [m for _, m in umrisse(bild.temps)]
+            d = {s: max((_deckung(f[s][0], m, liegend, ew) for m in masken), default=0.0) for s in (1, -1)}
+            if abs(d[1] - d[-1]) > 0.15:
+                return (1 if d[1] > d[-1] else -1), "an den benannten Messpunkten und dem Umriss erkannt"
+    stimmen = [int(sitzt_auf(t, bretter, 1)) - int(sitzt_auf(t, bretter, -1)) for _, t in paare if t.art == "bauteil"]
+    if sum(stimmen):
+        return (1 if sum(stimmen) > 0 else -1), "an den benannten Messpunkten erkannt"
+    werte = {s: _guete(vorschlag(bild, platine, teile, s)[0], bild, _Erwartung(platine, teile, s)) for s in (1, -1)}
+    return (-1, "an den warmen Bauteilen erkannt") if werte[-1] > werte[1] + 0.8 else (1, "")
 
 
 def vorschlag(bild, platine, teile, seite=1):
     """Automatische Ausrichtung. Liefert (Ecken im Bild, Erklärung)."""
     ew = platinenecken(platine)
+    liste = platine if isinstance(platine, (list, tuple)) else [platine]
+    liegend = [t for t in liste if t.normale is None or abs(t.normale[2]) > 0.5] or liste
+    rand = _randmaske(liegend, ew)
     paare = paare_nach_namen(bild.marken, teile)
     if len({id(t) for _, t in paare}) >= 2:
         r = aus_paaren([t.mitte[:2] for _, t in paare], [bild.ort(m) for m, _ in paare], ew, seite)
         gr = np.linalg.norm(np.ptp(np.array([bild.ort(m) for m, _ in paare]), 0))
         if r is not None and r[1] < 0.12 * gr + 3:
-            return nachfuehren(r[0], bild.temps), f"{len(paare)} Messpunkte passen dem Namen nach zu Bauteilen"
-    e = umriss(bild.temps)
-    if e is None:
+            welt, soll = np.array([t.mitte[:2] for _, t in paare]), np.array([bild.ort(m) for m, _ in paare])
+            e = nachfuehren(r[0], bild.temps, rand)
+            f = float(np.sqrt(((abbilden(homographie(ew, e), welt) - soll) ** 2).sum(1).mean()))
+            return e if f < 1.5 * r[1] + 1.5 else r[0], f"{len(paare)} Messpunkte passen dem Namen nach zu Bauteilen"
+    soll, erw = np.ptp(ew[:, 0]) / np.ptp(ew[:, 1]), _Erwartung(platine, teile, seite)
+    best = None
+    for e, maske in umrisse(bild.temps):
+        for n in range(4):
+            k = drehen(e if seite > 0 else spiegeln(e), n)
+            ist = np.linalg.norm(k[1] - k[0]) / max(np.linalg.norm(k[2] - k[1]), 1e-9)
+            w = 8 * _deckung(k, maske, liegend, ew) - 4 * abs(np.log(ist / soll))
+            if best is None or w > best[0] - 4:            # die Bauteile entscheiden nur zwischen ähnlich guten Rahmen
+                w += _guete(k, bild, erw)
+                if best is None or w > best[0]:
+                    best = w, k
+    if best is None:
         b, h = bild.groesse
         f = 0.8 * min(b / np.ptp(ew[:, 0]), h / np.ptp(ew[:, 1]))
         s = np.array([f, -f]) if seite > 0 else np.array([-f, -f])
         return (ew - ew.mean(0)) * s + [b / 2, h / 2], "Kein Umriss erkannt, bitte die Ecken von Hand setzen"
-    if seite < 0:
-        e = spiegeln(e)
-    e = nachfuehren(e, bild.temps)
-    kand = [drehen(e, n) for n in range(4)]
-    soll = np.ptp(ew[:, 0]) / np.ptp(ew[:, 1])
-    werte = []
-    for k in kand:
-        ist = np.linalg.norm(k[1] - k[0]) / max(np.linalg.norm(k[2] - k[1]), 1e-9)
-        werte.append(_guete(k, bild, platine, teile, seite) - 4 * abs(np.log(ist / soll)))
-    return kand[int(np.argmax(werte))], "Umriss der warmen Platine erkannt, Drehung bitte prüfen"
+    return nachfuehren(best[1], bild.temps, rand), "Umriss des warmen Bereichs erkannt, Drehung bitte prüfen"
 
 
 class Ausrichtung:

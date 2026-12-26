@@ -161,7 +161,7 @@ def test_unbekanntes_bauteil_bekommt_ersatzquelle(roh, bild):
     teile = [t for t in p.teile if t.name != "R1"]
     e, _ = ausrichten.vorschlag(bild, p.teile[0], p.teile)
     lage = ausrichten.Ausrichtung(e, p.teile[0])
-    neu = quellen.fehlende_quellen(bild, lage, teile, TU, 1.6)
+    neu = quellen.fehlende_quellen(bild, lage, teile, TU)
     assert [t.name for t in neu] == ["R1"]
     teile += neu
     n = waerme.Waermenetz(gitter.baue_gitter(teile, 45_000), teile, ws.Platinenaufbau(), Umgebung())
@@ -201,7 +201,7 @@ def test_projekt_hin_und_zurueck(roh, bild, tmp_path):
     p.platine.teile[1].leistung = 1.25
     p.eigene["Eigenes"] = ws.Werkstoff("Eigenes", 3.0, 1000, 1000, 0.5)
     p.umgebung = Umgebung(ort="luftstrom", tempo=2.5, temperatur=Kurve([0, 60], [10, 40]))
-    p.zusatz.append(quellen.ersatzquelle("X1", 3, 4, 1, 1.6))
+    p.zusatz.append(quellen.ersatzquelle("X1", 3, 4, 1, p.platine.teile[0]))
     p.fuehler.append(projekt.Fuehler("T1", (1, 2, 3), p.platine.teile[1].nr))
     ziel = str(tmp_path / "probe.thermik")
     projekt.sichern(p, ziel)

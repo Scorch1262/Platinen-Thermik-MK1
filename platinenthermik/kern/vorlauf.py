@@ -19,7 +19,7 @@ def _quader(name, art, lo, hi, stoff):
 
 def uebersetzen(arbeit=None) -> bool:
     """Rechnet ein winziges Modell mit Gehäuse, Luftströmung und Verlauf."""
-    from . import anzeigenetz, modell, rechnung, stroemung
+    from . import anzeigenetz, modell, rechnung, sicht, stroemung
     from .gitter import STUFEN
     platine = _quader("P", "platine", (-20, -15, -1.6), (20, 15, 0), "FR4")
     chip = _quader("U1", "bauteil", (-4, -4, 0), (4, 4, 1.5), "IC-Gehäuse (Epoxid)")
@@ -38,6 +38,7 @@ def uebersetzen(arbeit=None) -> bool:
     anzeigenetz.aufbereiten(platine.dreiecke * 1e-3, 2e-3, 5000)
     chip.nummern = np.array([0])
     modell.koerper_an(chip, (4.0, 0.0, 1.0))                  # sonst stockt der erste Klick beim Markieren
+    sicht.verdeckt(platine.dreiecke.reshape(-1, 3), np.zeros(36, int), [platine, chip])
     e.luftwerte(np.zeros((2, 3)), -1.0)
     e.netz.fluss(e.ende.astype(np.float64))
     return True

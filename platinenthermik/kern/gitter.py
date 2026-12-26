@@ -258,11 +258,17 @@ def _netz_je_koerper(teile):
 RANG = {"platine": 0, "gehaeuse": 1, "kuehlkoerper": 2, "bauteil": 3}
 
 
+def aussenlage(dicke: float) -> float:
+    """Höhe der Zellen, in denen die äußeren Kupferlagen einer Platine liegen [m]."""
+    return min(0.25e-3, dicke / 3)
+
+
 def baue_gitter(teile, zellen=160_000, melde=None) -> Gitter:
     """teile: Liste ``modell.Teil``. zellen: gewünschte Zahl der Zellen in Körpern und Gehäuseluft."""
     netze = sorted(_netz_je_koerper(teile), key=lambda q: (RANG[q[1].art], -q[1].volumen[q[2]]))
-    brett = next(q for q in netze if q[1].art == "platine")
-    pa, pb = (x * 1e-3 for x in brett[1].kasten)
+    bretter = [t for t in teile if t.art == "platine" and t.aktiv]
+    brett = next(q for q in netze if q[1] is bretter[0])
+    pa, pb = (x * 1e-3 for x in bretter[0].kasten)
     netze = [(nr, t, k, np.ascontiguousarray(d)) for nr, t, k, d in netze]
     masse = [_vermessen(q[3]) for q in netze]
     los, his = np.array([m[0] for m in masse]), np.array([m[1] for m in masse])
@@ -285,16 +291,25 @@ def baue_gitter(teile, zellen=160_000, melde=None) -> Gitter:
     del masse
     dick = pb[2] - pa[2]
     # Platine in drei Schichten: Außenlage oben, Kern, Außenlage unten
-    aussen = min(0.25e-3, dick / 3)
-    pflicht_z = [pa[2], pa[2] + aussen, pb[2] - aussen, pb[2]]
+    pflicht = [[], [], []]
+
+    def linien(achse, werte):                                        # fast gleiche Höhen zweier Platinen ergäben hauchdünne Zellen
+        pflicht[achse] += [w for w in werte if all(abs(w - v) > 0.08e-3 for v in pflicht[achse])]
+    for t in bretter:
+        (a, b), n = (x * 1e-3 for x in t.kasten), int(np.argmax(np.abs(t.normale))) if t.normale is not None else 2
+        if n == 2:
+            aussen = aussenlage(b[2] - a[2])
+            linien(2, [a[2], b[2], a[2] + aussen, b[2] - aussen])
+        elif abs(t.normale[n]) > 0.99:                               # steht senkrecht auf der ersten: zwei Zellen über die Dicke
+            linien(n, [a[n], b[n], (a[n] + b[n]) / 2])
     gross = float((hi - lo).max())
     kleinste = min((pb - pa)[0], (pb - pa)[1])
     h = min(kleinste / 12, gross / 25)
     erg = None
     for lauf in range(5):
         hz = float(np.clip(1.4 * h, 0.6e-3, 6e-3))
-        ab = [_linien(*kand[0], (), lo[0], hi[0], 0.24 * h, h), _linien(*kand[1], (), lo[1], hi[1], 0.24 * h, h),
-              _linien(*kand[2], pflicht_z, lo[2], hi[2], max(MIN_Z, 0.12 * h), hz)]
+        ab = [_linien(*kand[0], pflicht[0], lo[0], hi[0], 0.24 * h, h), _linien(*kand[1], pflicht[1], lo[1], hi[1], 0.24 * h, h),
+              _linien(*kand[2], pflicht[2], lo[2], hi[2], max(MIN_Z, 0.12 * h), hz)]
         # eine Schicht Außenluft rundum
         ab = [np.concatenate([[a[0] - 2 * h], a, [a[-1] + 2 * h]]) for a in ab]
         if np.prod([len(a) - 1.0 for a in ab]) > 40 * zellen + 4e6 and lauf < 4:
@@ -329,7 +344,7 @@ def _fuellen(netze, ab, teile, brett, flaechen) -> Gitter:
         wand[n] = t.art == "gehaeuse"
         # Beinchen verdrängen kein Gehäuse ihres Bauteils, sonst zerfällt die Wärmequelle
         _eintragen(d, mx, my, mz, nummer, n, t.art == "bauteil" and t.volumen[k] < 0.35 * ganz[id(t)])
-    platine = next(i for i, q in enumerate(netze) if q[1].art == "platine")
+    platine = next(i for i, q in enumerate(netze) if q[1] is brett[1])
     _spalte_schliessen(nummer, z, liste, teile, brett)
     frei = nummer < 0
     bereich = np.zeros(nummer.shape, np.int8)

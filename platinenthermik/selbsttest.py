@@ -25,7 +25,7 @@ def laufen(datei=None) -> int:
 
         from . import APP_NAME, __version__
         from .app import ressource
-        from .kern import ausrichten, gitter, modell, projekt, quellen, waerme, waermebild
+        from .kern import ausrichten, gitter, modell, projekt, quellen, sicht, waerme, waermebild
         from .kern import werkstoffe as ws
         from .kern.rechnung import Auftrag, rechne
         from .kern.step_lader import lade_im_prozess
@@ -51,9 +51,27 @@ def laufen(datei=None) -> int:
         assert len(r.teile) == len(p.teile) and len(k.teile[0].nummern) == 1 and k.teile[0].volumen[0] > 20
         assert sum(len(t.nummern) for t in r.teile) == sum(len(t.nummern) for t in p.teile) - 1
         sage("Körper der Platinen-Datei als Kühlkörper markiert")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as o:
+            q = os.path.join(o, "Paar.stp")
+            _paar(q)
+            w = modell.platine_einfuegen(lade_im_prozess(q))
+            assert len(w.bretter) == 2 and abs(w.bretter[1].kasten[1][2] - 12.6) < 0.01, [t.kasten for t in w.bretter]
+            m = waerme.Waermenetz(gitter.baue_gitter(w.teile, 20_000), w.teile, ws.Platinenaufbau(), Umgebung())
+            last = [1.0 if t.name == "U1" else 0.0 for t in w.teile]
+            v = m.bilanz(m.stationaer(last, 25.0), last)
+            assert sum(last) == 1 and len(m.stege) == 1 and abs(v.konvektion + v.strahlung - 1.0) < 0.02
+            assert len(sicht.umrisslinien(w.bretter[1])) >= 4
+            mitte = np.array([[*w.bretter[1].mitte[:2], 0.0]])
+            assert sicht.verdeckt(mitte, [0], w.teile, 1)[0] and not sicht.verdeckt(mitte, [0], w.teile, -1)[0]
+        sage("Zwei verbundene Platinen in einer Datei erkannt und gerechnet")
         bild = waermebild.lade(b("Motorregler-Waermebild.jpg"))
         assert len(bild.marken) == 8 and bild.radiometrisch
-        ecken, wie = ausrichten.vorschlag(bild, p.teile[0], p.teile)
+        assert ausrichten.seite_vorschlag(bild, p.bretter, p.teile)[0] == 1
+        ecken, wie = ausrichten.vorschlag(bild, p.bretter, p.teile)
+        marken, bild.marken = bild.marken, []
+        frei, _ = ausrichten.vorschlag(bild, p.bretter, p.teile)
+        bild.marken = marken
+        assert np.abs(frei - ecken).max() < 8, (frei, ecken)
         sage(f"Wärmebild {bild.groesse[0]} x {bild.groesse[1]}, {len(bild.marken)} Messpunkte, {wie}")
         n = waerme.Waermenetz(gitter.baue_gitter(p.teile, 30_000), p.teile, ws.Platinenaufbau(), Umgebung())
         a = quellen.ermitteln(n, bild, ausrichten.Ausrichtung(ecken, p.teile[0]), 23.0)
@@ -124,6 +142,28 @@ def _ohne_namen(ziel):
         XCAFDoc_DocumentTool.ColorTool_s(dok.Main()).SetColor(f, Quantity_Color(0.0, 0.4, 0.1, Quantity_TypeOfColor.Quantity_TOC_sRGB),
                                                               XCAFDoc_ColorType.XCAFDoc_ColorSurf)
     w = STEPCAFControl_Writer()
+    w.Transfer(dok, STEPControl_StepModelType.STEPControl_AsIs)
+    w.Write(ziel)
+
+
+def _paar(ziel):
+    """Zwei übereinander gesteckte Platinen mit einem Steckverbinder dazwischen."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.STEPControl import STEPControl_StepModelType
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    dok = TDocStd_Document(TCollection_ExtendedString("x"))
+    formen = XCAFDoc_DocumentTool.ShapeTool_s(dok.Main())
+    for name, x, y, z, b, t, h in (("Basis", 0, 0, 0, 80, 60, 1.6), ("Aufsatz", 20, 20, 12.6, 50, 30, 1.6), ("J1", 22, 25, 1.6, 2.5, 20, 11), ("U1", 5, 5, 1.6, 6, 5, 1.5),
+                                   ("U2", 60, 5, 1.6, 6, 5, 1.5), ("Q1", 40, 30, 14.2, 6, 5, 1.5)):
+        m = formen.AddShape(BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), float(b), float(t), float(h)).Shape(), False)
+        TDataStd_Name.Set_s(m, TCollection_ExtendedString(name))
+    w = STEPCAFControl_Writer()
+    w.SetNameMode(True)
     w.Transfer(dok, STEPControl_StepModelType.STEPControl_AsIs)
     w.Write(ziel)
 

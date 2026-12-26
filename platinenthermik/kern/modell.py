@@ -44,6 +44,9 @@ class Teil:
     aktiv: bool = True
     nr: int = field(default_factory=lambda: next(_zaehler))
     nummern: np.ndarray | None = None        # Nummern der Körper in der STEP-Datei
+    brett: int = 0                           # Platine, auf der das Teil sitzt (Stelle unter den Platinen der Datei)
+    aufbau: ws.Platinenaufbau | None = None  # nur bei weiteren Platinen: eigenes Material und Kupfer, None = wie die erste
+    normale: np.ndarray | None = None        # nur bei Platinen: Richtung ihrer Oberseite
 
     @property
     def kasten(self):
@@ -105,6 +108,11 @@ class Einfuhr:
         r = drehmatrix(self.drehung)
         for t, d in zip(self.teile, self._lokal):
             t.dreiecke = (d - self._mitte) @ r.T + self._mitte + self.versatz
+
+    @property
+    def bretter(self) -> list:
+        """Alle Platinen der Datei, die größte zuerst."""
+        return [t for t in self.teile if t.art == "platine"]
 
     @property
     def kasten(self):
@@ -220,95 +228,201 @@ def _teil(roh: Rohmodell, name, typ, nummern, art, drehen=None) -> Teil:
     return Teil(name, typ, art, t.astype(np.float64), k, roh.volumen[nummern].copy(), roh.farben[nummern].copy(), nummern=nummern)
 
 
-def _platine_suchen(roh: Rohmodell, frei) -> tuple[list, np.ndarray]:
-    """Findet die Platine unter den freien Körpern. Liefert (Nummern ihrer Schichten, Matrix (3, 4) Datei -> Szene)."""
-    k_zahl = len(roh.volumen)
-    p = roh.dreiecke
-    # Kandidat: flacher Körper mit der größten Fläche. Die Dicke folgt aus Volumen und Fläche und gilt damit auch in Schräglage.
-    flaeche = np.bincount(roh.koerper, _inhalte(p), k_zahl) / 2
-    dicke = roh.volumen / np.maximum(flaeche, 1e-9)
-    benannt = np.zeros(k_zahl, bool)
-    for t in roh.teile:
-        if re.search(r"\b(pcb|board|platine|leiterplatte)\b|_pcb|pcb_", f"{t.name} {t.typ}", re.I):
-            benannt[t.koerper] = True
-    ok = (dicke > 0.08) & (dicke < 8) & (flaeche > 20 * dicke**2) & frei
-    if not ok.any():
-        raise ModellFehler("In der STEP-Datei wurde keine Platine gefunden. Gesucht wird ein flacher Körper, 0,1 bis 8 mm dick.")
-    wert = np.where(ok, flaeche * np.where(benannt, 3.0, 1.0), 0)
-    haupt = int(np.argmax(wert))
-    n = _hauptnormale(roh.auswahl([haupt])[0].astype(np.float64))
-    r = _drehung_nach_z(n)
-    lo, hi = _kaesten_gedreht(p, roh.ab, r)
-    # weitere Schichten derselben Platine (manche Programme geben Kern, Prepreg und Lack einzeln aus)
-    g = hi - lo
-    fl = g[:, 0] * g[:, 1]
-    schicht = [haupt]
-    for i in np.argsort(lo[:, 2]):
-        if i == haupt or not frei[i] or g[i, 2] > 4 or fl[i] < 0.7 * fl[haupt] or roh.volumen[i] < 0.45 * fl[i] * g[i, 2]:
-            continue
-        nah = max(lo[i, 2] - hi[haupt, 2], lo[haupt, 2] - hi[i, 2])
-        if nah < 0.3 + g[haupt, 2] and not benannt[haupt] or nah < 0.05 and g[i, 2] < 1.0:
-            schicht.append(int(i))
-    unten, oben = lo[schicht, 2].min(), hi[schicht, 2].max()
-    # Bestückungsseite: wo mehr Bauteilvolumen liegt
-    rest = np.setdiff1d(np.nonzero(frei)[0], schicht)
-    vo = (roh.volumen[rest] * ((lo[rest, 2] + hi[rest, 2]) / 2 > (unten + oben) / 2)).sum()
-    if vo < 0.5 * roh.volumen[rest].sum() and len(rest):
-        r = np.diag([1.0, -1.0, -1.0]) @ r
-        lo, hi = _kaesten_gedreht(p, roh.ab, r)
-        unten, oben = lo[schicht, 2].min(), hi[schicht, 2].max()
-    m = (lo[haupt] + hi[haupt]) / 2
-    return schicht, np.hstack([r, [[-m[0]], [-m[1]], [-oben]]])
+BRETTNAME = re.compile(r"\b(pcb|pcba|board|platine|leiterplatte)\b|_pcb|pcb_|board_outline", re.I)
 
 
-def platine_einfuegen(roh: Rohmodell, ohne=(), basis=None, schicht=None) -> Einfuhr:
-    """Erkennt die Platine in der Datei, legt sie flach und ordnet alle übrigen Körper als Bauteile zu.
+class _Suche:
+    """Findet die Platinen einer Datei. Eine Platine ist ein flacher Körper, der Bauteile trägt."""
 
-    ohne: Nummern der Körper, die als Kühlkörper oder Gehäuse markiert sind. basis, schicht: schon bekannte Lage und Schichten der Platine.
+    def __init__(self, roh: Rohmodell, frei):
+        self.roh, self.frei = roh, frei
+        n = len(roh.volumen)
+        # Die Dicke folgt aus Volumen und Fläche und gilt damit auch in Schräglage
+        self.flaeche = np.bincount(roh.koerper, _inhalte(roh.dreiecke), n) / 2
+        self.dicke = roh.volumen / np.maximum(self.flaeche, 1e-9)
+        self.benannt, self.gesperrt = np.zeros(n, bool), np.zeros(n, bool)
+        self.teil = np.full(n, -1)
+        for i, t in enumerate(roh.teile):
+            text = f"{t.name} {t.typ}"
+            self.teil[t.koerper] = i
+            if BRETTNAME.search(text):
+                self.benannt[t.koerper] = True
+            elif kennzeichen(t.name, t.typ) or KUEHLNAME.search(text) or KUPFERNAME.search(text) or LACKNAME.search(text):
+                self.gesperrt[t.koerper] = True              # ein Modul M1 mit eigener kleiner Platine bleibt ein Bauteil
+        self.flach = (self.dicke > 0.08) & (self.dicke < 8) & (self.flaeche > 20 * self.dicke**2) & frei
+        self._rahmen, self._normalen = [], {}
+
+    def normale(self, k) -> np.ndarray:
+        if k not in self._normalen:
+            self._normalen[k] = _hauptnormale(self.roh.auswahl([k])[0].astype(np.float64))
+        return self._normalen[k]
+
+    def kaesten(self, n):
+        """Umfang aller Körper, gedreht mit n nach oben. Parallele Platinen teilen sich das Ergebnis."""
+        for m, r, lo, hi in self._rahmen:
+            if m @ n > 1 - 1e-6:
+                return r, lo, hi
+        r = _drehung_nach_z(n)
+        self._rahmen.append((n, r, *_kaesten_gedreht(self.roh.dreiecke, self.roh.ab, r)))
+        return self._rahmen[-1][1:]
+
+    def ist_platte(self, k) -> bool:
+        """Auch senkrecht zur Fläche nur so dick wie das Material: ein Gehäuseboden mit Rand ist es nicht."""
+        _, lo, hi = self.kaesten(self.normale(k))
+        return hi[k, 2] - lo[k, 2] < 2.2 * self.dicke[k] + 0.1
+
+    def traegt(self, k) -> int:
+        """Zahl der Teile, die auf einer der beiden Seiten aufliegen oder durchgesteckt sind."""
+        _, lo, hi = self.kaesten(self.normale(k))
+        a, b = lo[k], hi[k]
+        m = (lo + hi) / 2
+        ok = self.frei & np.isfinite(lo[:, 0]) & (self.flaeche < 0.5 * self.flaeche[k]) & (m[:, :2] > a[:2]).all(1) & (m[:, :2] < b[:2]).all(1)
+        ok &= (np.abs(lo[:, 2] - b[2]) < 0.2) | (np.abs(hi[:, 2] - a[2]) < 0.2) | (lo[:, 2] < a[2] + 0.1) & (hi[:, 2] > b[2] - 0.1)
+        ok[k] = False
+        return len(np.unique(self.teil[ok]))
+
+    def schichten(self, haupt, belegt, alt=False) -> list:
+        """Weitere Lagen derselben Platine (manche Programme geben Kern, Prepreg und Lack einzeln aus)."""
+        _, lo, hi = self.kaesten(self.normale(haupt))
+        g, vol = hi - lo, self.roh.volumen
+        fl = g[:, 0] * g[:, 1]
+        aus = [haupt]
+        ok = self.frei & (g[:, 2] <= 4) & (fl >= 0.7 * fl[haupt]) & (vol >= 0.45 * fl * g[:, 2])
+        for i in np.argsort(lo[:, 2]):
+            if i == haupt or not ok[i] or i in belegt:
+                continue
+            nah = max(lo[i, 2] - hi[haupt, 2], lo[haupt, 2] - hi[i, 2])
+            if alt:
+                if nah < 0.3 + g[haupt, 2] and not self.benannt[haupt] or nah < 0.05 and g[i, 2] < 1.0:
+                    aus.append(int(i))
+                continue
+            ueber = np.minimum(hi[i, :2], hi[haupt, :2]) - np.maximum(lo[i, :2], lo[haupt, :2])
+            if (ueber <= 0).any() or ueber[0] * ueber[1] < 0.6 * fl[haupt] or fl[i] > 1.3 * fl[haupt]:      # liegt daneben oder ist größer: keine Lage
+                continue
+            duenn = min(g[i, 2], g[haupt, 2]) < 0.45
+            if nah < 0.12 and (not self.benannt[haupt] or g[i, 2] < 1.0) or duenn and nah < 0.3 + g[haupt, 2] and not self.benannt[haupt]:
+                aus.append(int(i))
+        return aus
+
+    def bretter(self, alt=False) -> list:
+        """Körpernummern je Platine, die wichtigste zuerst. alt: nur eine, gewählt wie bis v1.2 (für ältere Projekte)."""
+        if not self.flach.any():
+            raise ModellFehler("In der STEP-Datei wurde keine Platine gefunden. Gesucht wird ein flacher Körper, 0,1 bis 8 mm dick.")
+        wert = np.where(self.flach, self.flaeche * np.where(self.benannt, 3.0, 1.0), 0)
+        if alt:
+            return [self.schichten(int(np.argmax(wert)), (), True)]
+        folge = [int(k) for k in np.argsort(-wert)[:40] if wert[k] > 0]
+        platten = [k for k in folge if self.ist_platte(k)] or folge
+        traegt = {k: self.traegt(k) for k in platten}
+        voll = max(traegt.values())
+        # Eine Kühlplatte oder ein Blech kann größer sein als die Platine, trägt aber keine Bauteile
+        haupt = max(platten, key=lambda k: wert[k] * (0.15 if voll >= 3 and traegt[k] < 2 and not self.benannt[k] else 1.0))
+        aus = [self.schichten(haupt, ())]
+        belegt = set(aus[0])
+        for k in platten:
+            if k in belegt or self.flaeche[k] < max(0.06 * self.flaeche[haupt], 80.0) or not 0.25 < self.dicke[k] < 3.6:
+                continue
+            if self.gesperrt[k] and not self.benannt[k] or traegt[k] < 2 and not self.benannt[k]:
+                continue
+            aus.append(self.schichten(k, belegt))
+            belegt |= set(aus[-1])
+        return aus
+
+    def lage(self, bretter) -> np.ndarray:
+        """Matrix (3, 4) Datei -> Szene: erste Platine flach, ihre Oberseite bei z = 0, Bestückung nach oben."""
+        roh, haupt = self.roh, max(bretter[0], key=lambda k: self.flaeche[k])
+        r, lo, hi = self.kaesten(self.normale(haupt))
+        alle = np.concatenate(bretter)
+        rest = np.setdiff1d(np.nonzero(self.frei & np.isfinite(lo[:, 0]))[0], alle)
+        # Bestückungsseite: wo mehr Bauteilvolumen liegt. Bei mehreren Platinen zählt jedes Teil für die, auf der es sitzt
+        summe = np.zeros(2)
+        ab, zahl = np.full(len(rest), np.inf), np.zeros(len(rest), int)
+        vz = np.zeros(len(rest))
+        for b in bretter:
+            if abs(self.normale(b[0]) @ self.normale(haupt)) < 0.99:
+                continue
+            c, d = lo[b].min(0), hi[b].max(0)
+            m = (lo[rest] + hi[rest]) / 2
+            weg = np.maximum(np.maximum(lo[rest, 2] - d[2], c[2] - hi[rest, 2]), 0) + np.maximum(np.maximum(m[:, :2] - d[:2], c[:2] - m[:, :2]), 0).sum(1)
+            zahl += weg < 0.2
+            besser = weg < ab - 1e-9
+            ab[besser], vz[besser] = weg[besser], np.sign(m[besser, 2] - (c[2] + d[2]) / 2)
+        vz[zahl > 1] = 0                                     # Steckverbinder zwischen zwei Platinen sagen nichts über die Seite
+        summe = (roh.volumen[rest] * (vz > 0)).sum(), (roh.volumen[rest] * (vz < 0)).sum()
+        b = bretter[0]
+        if summe[1] > summe[0] * (1 + 1e-9):
+            r = np.diag([1.0, -1.0, -1.0]) @ r
+            lo, hi = _kaesten_gedreht(roh.dreiecke, roh.ab, r)
+        m = (lo[haupt] + hi[haupt]) / 2
+        return np.hstack([r, [[-m[0]], [-m[1]], [-hi[b, 2].max()]]])
+
+
+def platine_einfuegen(roh: Rohmodell, ohne=(), basis=None, bretter=None, alt=False) -> Einfuhr:
+    """Erkennt die Platinen in der Datei, legt die größte flach und ordnet alle übrigen Körper als Bauteile zu.
+
+    ohne: Nummern der Körper, die als Kühlkörper oder Gehäuse markiert sind. basis, bretter: schon bekannte Lage und Körper der Platinen.
+    alt: nur eine Platine suchen, wie es v1.0 und v1.1 taten (für deren Projekte).
     """
     frei = np.ones(len(roh.volumen), bool)
     frei[np.asarray(list(ohne), np.int64)] = False
-    if basis is None or schicht is None:
-        gefunden, lage = _platine_suchen(roh, frei)
-        schicht = gefunden if schicht is None else schicht
-        basis = lage if basis is None else basis
-    lo, hi = _kaesten_gedreht(roh.dreiecke, roh.ab, np.ascontiguousarray(basis[:, :3]))
-    unten, oben = lo[schicht, 2].min(), hi[schicht, 2].max()
-    dick = oben - unten
-
-    teile = [_teil(roh, "Platine", "", schicht, "platine")]
-    teile[0].werkstoff, teile[0].grenze = "FR4", 130.0
-    kupfer, lack = [], []
+    s = _Suche(roh, frei) if basis is None or bretter is None else None
+    bretter = s.bretter(alt) if bretter is None else [np.asarray(b, np.int64) for b in bretter]
+    basis = np.asarray(s.lage(bretter) if basis is None else basis, float)
+    teile, raeume = [], []                                            # raeume je Platine: Umfang aller Körper mit ihrer Oberseite nach oben
+    for i, b in enumerate(bretter):
+        t = _teil(roh, "Platine" if len(bretter) == 1 else f"Platine {i + 1}", "", b, "platine")
+        if len(bretter) > 1:
+            t.typ = next((q.name for q in roh.teile if np.isin(q.koerper, b).any()), "")
+        t.werkstoff, t.grenze, t.brett = "FR4", 130.0, i
+        n = basis[:, :3] @ _hauptnormale(roh.auswahl([b[int(np.argmax(roh.volumen[b]))]])[0].astype(np.float64)) if i else np.array([0, 0, 1.0])
+        n = np.where(np.abs(n) < 2e-4, 0.0, n)
+        n = n / np.linalg.norm(n)
+        n = -n if n[int(np.argmax(np.abs(n)))] < 0 else n
+        vor = next((q for q in raeume if q[0] @ n > 1 - 1e-6), None)
+        if vor is None:
+            r = np.ascontiguousarray(_drehung_nach_z(n) @ basis[:, :3])
+            vor = n, *_kaesten_gedreht(roh.dreiecke, roh.ab, r)
+        t.normale = n
+        raeume.append((*vor[:3], vor[1][b, :].min(0), vor[2][b, :].max(0)))
+        teile.append(t)
+    alle = np.concatenate(bretter)
+    kupfer = [[] for _ in bretter]
     for t in roh.teile:
-        nr = np.setdiff1d(t.koerper, schicht)
+        nr = np.setdiff1d(t.koerper, alle)
         nr = nr[frei[nr]]
         if not len(nr):
             continue
-        a, b = lo[nr].min(0), hi[nr].max(0)
-        name = f"{t.name} {t.typ} " + " ".join(roh.namen[i] for i in nr[:3])
+        # Zu welcher Platine gehört das Teil?
+        wege = []
+        for _, lo, hi, c, d in raeume:
+            a, b = lo[nr].min(0), hi[nr].max(0)
+            m = (a + b) / 2
+            wege.append(max(a[2] - d[2], c[2] - b[2], 0.0) + np.maximum(np.maximum(m[:2] - d[:2], c[:2] - m[:2]), 0).sum())
+        i = min(range(len(wege)), key=lambda q: (round(wege[q], 2), np.prod(raeume[q][4][:2] - raeume[q][3][:2])))      # im Zweifel die kleinere
+        _, lo, hi, c, d = raeume[i]
+        a, b, unten, oben = lo[nr].min(0), hi[nr].max(0), c[2], d[2]
+        name = f"{t.name} {t.typ} " + " ".join(roh.namen[q] for q in nr[:3])
         flach = b[2] - a[2] < 0.2 and (abs(a[2] - oben) < 0.25 or abs(b[2] - unten) < 0.25 or unten - 0.01 < a[2] < oben)
-        durch = b[2] - a[2] < dick + 0.4 and a[2] < unten + 0.1 and b[2] > oben - 0.1 and max(b[0] - a[0], b[1] - a[1]) < 3
+        durch = b[2] - a[2] < oben - unten + 0.4 and a[2] < unten + 0.1 and b[2] > oben - 0.1 and max(b[0] - a[0], b[1] - a[1]) < 3
         if KENNZEICHEN.match(t.name) and not (flach and KUPFERNAME.search(name)):
             flach = durch = False
         f = roh.farben[nr[0]]
         if flach and LACKNAME.search(name):
-            lack.extend(nr)
-        elif KUPFERNAME.search(name) and (flach or b[2] - a[2] < dick + 0.4) or flach and (f[0] > f[1] + 0.05 > f[2]):
-            kupfer.extend(nr)
-        elif flach:
-            lack.extend(nr)
-        elif durch and KUPFERNAME.search(name):
-            kupfer.extend(nr)
-        else:
+            continue
+        if KUPFERNAME.search(name) and (flach or b[2] - a[2] < oben - unten + 0.4) or flach and (f[0] > f[1] + 0.05 > f[2]) or durch and KUPFERNAME.search(name) and not flach:
+            kupfer[i].extend(nr)
+        elif not flach:
             b_teil = _teil(roh, t.name, t.typ, nr, "bauteil")
+            b_teil.brett = i
             b_teil.werkstoff, b_teil.anbindung, b_teil.grenze = ws.bauteil_vorschlag(t.name, t.typ, b - a, roh.volumen[nr].sum())
             b_teil.stoffe = _stoffe_je_koerper(b_teil.volumen, b_teil.farben)
             teile.append(b_teil)
-    if kupfer:
-        k = _teil(roh, "Leiterbahnen", "", kupfer, "kupfer")
-        k.werkstoff = "Kupfer blank"
-        teile.append(k)
-    e = Einfuhr(roh, "platine", np.asarray(basis, float), teile=teile)
+    for i, nr in enumerate(kupfer):
+        if nr:
+            k = _teil(roh, "Leiterbahnen" if len(bretter) == 1 else f"Leiterbahnen {i + 1}", "", nr, "kupfer")
+            k.werkstoff, k.brett = "Kupfer blank", i
+            teile.append(k)
+    e = Einfuhr(roh, "platine", basis, teile=teile)
     e.stellen()
     return e
 
@@ -379,17 +493,23 @@ def _anbau_werkstoff(art, farbe=None, name="") -> tuple[str, float]:
     return "Aluminium eloxiert (schwarz)", 90.0
 
 
-def neu_ordnen(platine: Einfuhr, ohne, vorlagen=()) -> Einfuhr:
-    """Platine und Bauteile ohne die genannten Körper. Eingaben an den Bauteilen und die Lage der Platine bleiben erhalten.
+def neu_ordnen(platine: Einfuhr, ohne, vorlagen=(), bretter=None) -> Einfuhr:
+    """Platinen und Bauteile ohne die genannten Körper. Eingaben an den Bauteilen und die Lage der Platine bleiben erhalten.
 
-    vorlagen: frühere Bauteile, deren Eingaben wieder gelten sollen, wenn ihre Körper zurückkommen.
+    vorlagen: frühere Bauteile, deren Eingaben wieder gelten sollen, wenn ihre Körper zurückkommen. bretter: Körper je Platine, wenn sich daran etwas ändert.
     """
     ohne = np.unique(np.asarray(list(ohne), np.int64))
-    brett = platine.teile[0].nummern
-    if np.isin(brett, ohne).any():                                    # ein Teil der „Platine“ war in Wahrheit ein Kühlkörper: neu suchen
-        neu = platine_einfuegen(platine.roh, ohne)
+    roh, haupt = platine.roh, platine.teile[0].nummern
+    bretter = [t.nummern for t in platine.bretter] if bretter is None else bretter
+    bretter = [b[~np.isin(b, ohne)] for b in bretter]
+    if np.isin(haupt, ohne).any():                                    # ein Teil der „Platine“ war in Wahrheit ein Kühlkörper
+        rest = bretter[0]
+        if len(rest) and roh.volumen[rest].sum() > 0.3 * roh.volumen[haupt].sum():
+            neu = platine_einfuegen(roh, ohne, None, [b for b in bretter if len(b)])
+        else:
+            neu = platine_einfuegen(roh, ohne)
     else:
-        neu = platine_einfuegen(platine.roh, ohne, platine.basis, brett)
+        neu = platine_einfuegen(roh, ohne, platine.basis, [b for b in bretter if len(b)])
     alte = [t for t in (*platine.teile, *vorlagen) if t.art != "platine"]
     genau = {t.nummern.tobytes(): t for t in reversed(alte)}
     wo = {}
@@ -397,12 +517,18 @@ def neu_ordnen(platine: Einfuhr, ohne, vorlagen=()) -> Einfuhr:
         for k in t.nummern:
             wo.setdefault(int(k), []).append(t)
     vergeben = set()
-    neu.teile[0].nr, neu.teile[0].leistung, neu.teile[0].quelle = platine.teile[0].nr, platine.teile[0].leistung, platine.teile[0].quelle
-    neu.teile[0].grenze = platine.teile[0].grenze
     gleiche_lage = np.allclose(neu.basis, platine.basis)
-    if gleiche_lage and np.array_equal(neu.teile[0].nummern, brett):
-        neu.teile[0].dreiecke = platine.teile[0].dreiecke
-    for t in neu.teile[1:]:
+    for n, t in enumerate(neu.bretter):
+        a = next((q for q in platine.bretter if np.isin(q.nummern, t.nummern).any()), None) or (platine.teile[0] if n == 0 else None)
+        if a is None:
+            continue
+        t.leistung, t.quelle, t.grenze, t.aufbau = a.leistung, a.quelle, a.grenze, a.aufbau
+        if a.nr not in vergeben:
+            t.nr = a.nr
+            vergeben.add(a.nr)
+        if gleiche_lage and np.array_equal(t.nummern, a.nummern):
+            t.dreiecke = a.dreiecke
+    for t in neu.teile[len(neu.bretter):]:
         a = genau.get(t.nummern.tobytes())
         if a is None:                                                 # Teil hat Körper abgegeben oder zurückbekommen
             kand = {id(q): q for k in t.nummern for q in wo.get(int(k), ())}.values()
@@ -499,7 +625,7 @@ def teil_einfuegen(roh: Rohmodell, art: str, platine: Einfuhr) -> tuple[Einfuhr,
         abstand = max(a[2] - pb[2], pa[2] - b[2])
         passt = (ueber > 0.3 * np.minimum(b - a, pb - pa)[:2]).all() and -3 < abstand < 1.0 and max(abs(e.kasten[0][2]), abs(e.kasten[1][2])) > 0.2
         if passt:                                      # Durchdringung mit Bauteilen spricht gegen „passt schon“
-            for t in platine.teile[1:]:
+            for t in platine.teile:
                 c, d = t.kasten
                 if t.art == "bauteil" and (np.minimum(b, d) - np.maximum(a, c) > 0.8).all():
                     passt = False
@@ -548,14 +674,49 @@ def um_platine(e: Einfuhr, platine: Einfuhr):
     e.stellen()
 
 
+def sitzt_auf(t: Teil, bretter, seite=1) -> bool:
+    """Ragt das Teil auf der gewählten Seite aus seiner Platine heraus? Durchgesteckte Teile tun das auf beiden."""
+    b = bretter[t.brett] if t.brett < len(bretter) else bretter[0]
+    (a, c), (u, o) = t.kasten, b.kasten
+    if b.normale is not None and abs(b.normale[2]) < 0.99:                                 # Platine steht senkrecht: von oben wie von unten nur am Rand zu sehen
+        return True
+    return c[2] > o[2] + 0.05 if seite > 0 else a[2] < u[2] - 0.05
+
+
+def brett_unter(bretter, x, y, seite=1):
+    """Platine, die man an der Stelle (x, y) mm von der gewählten Seite sieht, oder None."""
+    best = None
+    for b in bretter:
+        lo, hi = b.kasten
+        if lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1] and (best is None or (hi[2] - best.kasten[1][2]) * seite > 0):
+            best = b
+    return best
+
+
 def teil_unter(teile, x, y, seite=1, arten=("bauteil",)):
-    """Oberstes Bauteil an der Stelle (x, y) mm, von der gewählten Platinenseite gesehen. None = blanke Platine."""
-    best, hoch = None, -1e9
+    """Oberstes Bauteil an der Stelle (x, y) mm, von der gewählten Platinenseite gesehen. None = blanke Platine.
+
+    Was unter der dort sichtbaren Platine liegt, zählt nicht: Die Kamera sieht nicht hindurch.
+    """
+    b = brett_unter([t for t in teile if t.art == "platine"], x, y, seite)
+    best, hoch = None, -1e9 if b is None else (b.kasten[1][2] if seite > 0 else -b.kasten[0][2]) + 0.05
     for t in teile:
         if t.art not in arten or not t.aktiv:
             continue
-        a, b = t.kasten
-        h = b[2] if seite > 0 else -a[2]
-        if a[0] <= x <= b[0] and a[1] <= y <= b[1] and h > hoch and (b[2] > 0.05 if seite > 0 else True):
+        a, c = t.kasten
+        h = c[2] if seite > 0 else -a[2]
+        if a[0] <= x <= c[0] and a[1] <= y <= c[1] and h > hoch:
             best, hoch = t, h
     return best
+
+
+def teil_dahinter(teile, x, y, seite=1):
+    """Bauteil auf der abgewandten Seite der Platine, die man an der Stelle (x, y) mm blank sieht, oder None."""
+    bretter = [t for t in teile if t.art == "platine"]
+    b = brett_unter(bretter, x, y, seite)
+    for t in teile:
+        if b is not None and t.art == "bauteil" and t.aktiv and t.brett == b.brett and sitzt_auf(t, bretter, -seite) and not sitzt_auf(t, bretter, seite):
+            a, c = t.kasten
+            if a[0] <= x <= c[0] and a[1] <= y <= c[1]:
+                return t
+    return None

@@ -132,7 +132,7 @@ class Ergebnis:
             return float(self.luftwerte(p, t)[0][0])
         a = Ableser(self.netz, p, None if teil is None else [teil])
         if not a.ok[0]:
-            a = Ableser(self.netz, p, [self.netz.brett], 8)
+            a = Ableser(self.netz, p, self.netz.bretter, 8)
         return float(a.werte(self.feld(t)[0])[0])
 
     def verlauf(self, p, teil=None) -> np.ndarray:
@@ -142,7 +142,7 @@ class Ergebnis:
             return np.array([self.luftwerte(p, z)[0][0] for z in self.zeiten])
         a = Ableser(self.netz, p, None if teil is None else [teil])
         if not a.ok[0]:
-            a = Ableser(self.netz, p, [self.netz.brett], 8)
+            a = Ableser(self.netz, p, self.netz.bretter, 8)
         return np.array([a.werte(f)[0] for f in self.felder])
 
 

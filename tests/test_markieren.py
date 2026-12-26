@@ -73,11 +73,13 @@ def test_koerper_aus_einem_bauteil(roh):
 
 
 def test_kuehlplatte_statt_platine(roh_platte):
-    """Eine Kühlplatte, größer als die Platine, wird zuerst für die Platine gehalten. Nach dem Markieren stimmt es."""
-    p = modell.platine_einfuegen(roh_platte)
+    """Eine Kühlplatte, größer als die Platine, trägt keine Bauteile. Wird sie doch einmal für die Platine gehalten, hilft das Markieren."""
+    a, b = modell.platine_einfuegen(roh_platte).teile[0].kasten
+    np.testing.assert_allclose(b - a, (80, 50, 1.6), atol=1e-3)
+    platte = int(np.argmax(roh_platte.volumen))
+    p = modell.platine_einfuegen(roh_platte, bretter=[[platte]])
     a, b = p.teile[0].kasten
-    assert (b - a)[0] == pytest.approx(120)                                                  # hier liegt die Erkennung daneben
-    platte = next(k for k, v in zip(p.teile[0].nummern, p.teile[0].volumen) if v > 30_000)
+    assert (b - a)[0] == pytest.approx(120)
     n, k = markiere(p, np.array([platte]))
     a, b = n.teile[0].kasten
     np.testing.assert_allclose(b - a, (80, 50, 1.6), atol=1e-3)

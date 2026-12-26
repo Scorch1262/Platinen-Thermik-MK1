@@ -254,6 +254,11 @@ class Hauptfenster(QMainWindow):
         k.dazu(b)
         self.masse = k.dazu(text("", "Klein"))
         g = self._raster()
+        self.brett_wahl = Auswahl()
+        self.brett_wahl.setToolTip("Material und Kupfer lassen sich für jede Platine der Datei einzeln einstellen")
+        self.brett_wahl.activated.connect(self._brett_gewaehlt)
+        self.brett_name = self._feld(g, 2, "Gilt für", self.brett_wahl)
+        self.brett_nr = 0
         self.traeger = Auswahl(ws.PLATINEN)
         self._feld(g, 0, "Material", self.traeger)
         self.kupfer = Auswahl([(f"{q} µm", float(q)) for q in ws.KUPFER_UM])
@@ -302,14 +307,19 @@ class Hauptfenster(QMainWindow):
         self.m_temp.setToolTip("Lufttemperatur, während das Wärmebild aufgenommen wurde")
         self.m_lage = Auswahl([(n, w) for w, (n, _) in umgebung.LAGEN.items()])
         self.m_auflage = Auswahl([("frei in der Luft", "frei"), ("liegt auf Holz oder Kunststoff", "tisch"), ("liegt auf Metall", "metall")])
-        self.m_seite = Auswahl([("Bestückungsseite", 1), ("Rückseite", -1)])
+        self.m_seite = Auswahl([("Oberseite (Bestückung)", 1), ("Unterseite (Rückseite)", -1)])
+        self.m_seite.setToolTip("Welche Seite der 3D-Ansicht die Kamera gesehen hat. Beim Laden erkennt das Programm sie an den Messpunkten und den warmen Bauteilen.")
+        self.m_rahmen = Auswahl([("alle Platinen", -1)])
+        self.m_rahmen.setToolTip("Zeigt das Foto nur eine der Platinen, den Rahmen auf diese beschränken")
         self.m_gesamt = Regler(0, 100000, 0, 2, "W", "unbekannt")
         self.m_gesamt.setToolTip("Freiwillig: aufgenommene minus abgegebene Leistung der Platine. Damit gleicht das Programm auch den Wärmeübergang an die Luft ab.")
         for i, (n, w) in enumerate((("Luft bei Aufnahme", self.m_temp), ("Lage", self.m_lage), ("Auflage", self.m_auflage), ("Bild zeigt", self.m_seite),
                                     ("Verlust gesamt", self.m_gesamt))):
             self._feld(g, i, n, w)
+        self.m_rahmen_name = self._feld(g, 5, "Rahmen um", self.m_rahmen)
+        self.m_rahmen.activated.connect(self._rahmen_gewaehlt)
         self.m_kk = QCheckBox("Kühlkörper war montiert")
-        g.addWidget(self.m_kk, 5, 0, 1, 3)
+        g.addWidget(self.m_kk, 6, 0, 1, 3)
         k.dazu(self.bild_kasten)
         self.b_ermitteln = QPushButton("Leistungen aus dem Bild berechnen")
         self.b_ermitteln.setObjectName("Primaer")
@@ -509,7 +519,7 @@ class Hauptfenster(QMainWindow):
         blick.setText("Blick ▾")
         blick.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         m = QMenu(blick)
-        for n, w_ in (("Schräg", "iso"), ("Von oben", "oben"), ("Von unten", "unten"), ("Von vorn", "vorn"), ("Von hinten", "hinten"), ("Von links", "links"),
+        for n, w_ in (("Schräg", "iso"), ("Schräg von unten", "iso_unten"), ("Von oben", "oben"), ("Von unten", "unten"), ("Von vorn", "vorn"), ("Von hinten", "hinten"), ("Von links", "links"),
                       ("Von rechts", "rechts")):
             m.addAction(n, lambda w_=w_: self.ansicht.blick(w_))
         blick.setMenu(m)
@@ -591,7 +601,7 @@ class Hauptfenster(QMainWindow):
         self.w_auto, self.w_dreh, self.w_spiegel = QToolButton(), QToolButton(), QToolButton()
         for b, t, f, tip in ((self.w_auto, "Automatisch ausrichten", lambda: self.ausrichten_auto(True), "Nutzt gleichnamige Messpunkte und Bauteile, sonst den Umriss der warmen Platine"),
                              (self.w_dreh, "↻ 90°", self._ecken_drehen, "Zuordnung der Ecken um eine Vierteldrehung weiterschalten"),
-                             (self.w_spiegel, "Spiegeln", self._ecken_spiegeln, "Falls das Bild seitenverkehrt ist")):
+                             (self.w_spiegel, "Andere Seite", self._ecken_spiegeln, "Falls das Bild seitenverkehrt auf dem Modell liegt: Dann zeigt es die andere Seite der Platine")):
             b.setText(t)
             b.setToolTip(tip)
             b.clicked.connect(f)
@@ -611,7 +621,7 @@ class Hauptfenster(QMainWindow):
         self.bildansicht.marken_geaendert.connect(self._marken_geaendert)
         self.bildansicht.balken_markiert.connect(self._balken_markiert)
         q.addWidget(self.bildansicht, 1)
-        q.addWidget(text("Die vier Punkte auf die Platinenecken im Bild ziehen, der gelbe gehört zur Ecke links unten. Kreuz in der Mitte verschiebt alles. "
+        q.addWidget(text("Ecken und Kanten des Rahmens ziehen, bis die türkisen Platinenumrisse zum Bild passen. Die gelbe Ecke gehört zur Ecke links unten, das Kreuz verschiebt alles. "
                          "Doppelklick auf einen Messpunkt benennt ihn um. Mausrad vergrößert."))
         self.reiter.addTab(d, "Wärmebild")
 
@@ -661,7 +671,7 @@ class Hauptfenster(QMainWindow):
         k = self.k_wahl = Karte("Auswahl")
         self.w_name = k.dazu(text("", "Wert"))
         g = self._raster()
-        self.w_art = Auswahl([(modell.ARTEN[q], q) for q in ("bauteil", "kuehlkoerper", "gehaeuse")])
+        self.w_art = Auswahl([(modell.ARTEN[q], q) for q in ("bauteil", "kuehlkoerper", "gehaeuse", "platine")])
         self.w_art.setToolTip("Als was dieses Teil der Platinen-Datei gerechnet wird")
         self.w_art.activated.connect(self._art_gewaehlt)
         self.w_art_name = self._feld(g, 0, "Art", self.w_art)
@@ -723,7 +733,7 @@ class Hauptfenster(QMainWindow):
         """Überträgt das Projekt in alle Bedienelemente."""
         p = self.p
         self._sperre += 1
-        a = p.aufbau
+        a = self._aufbau()
         for w, x in ((self.traeger, a.traeger), (self.kupfer, float(a.kupfer_um)), (self.lagen, a.lagen), (self.cu_i, float(a.kupfer_innen_um)),
                      (self.m_lage, p.messung.lage), (self.m_auflage, p.messung.auflage), (self.m_seite, p.seite), (self.u_ort, p.umgebung.ort),
                      (self.u_richt, p.umgebung.richtung), (self.u_lage, p.umgebung.lage), (self.u_auflage, p.umgebung.auflage), (self.innen, p.umgebung.innenraum),
@@ -765,21 +775,52 @@ class Hauptfenster(QMainWindow):
         self.ab_platine.titel.setText(p.roh.datei if p else "STEP-Datei der Platine hierher ziehen")
         self.ab_platine.unter.setText("andere Datei: hierher ziehen oder klicken" if p else "oder klicken zum Öffnen (.stp, .step)")
         self._chip(self.chip_datei, p.roh.datei if p else "Keine Platine", "ChipAktiv" if p else "Chip")
+        bretter = p.bretter if p else []
         if p:
-            a, b = p.teile[0].kasten
+            def mass(t):
+                g = np.sort(t.kasten[1] - t.kasten[0])[::-1]
+                g = t.kasten[1] - t.kasten[0] if t.normale is None or abs(t.normale[2]) > 0.9 else g
+                return f"{z(g[0], 1)} × {z(g[1], 1)} × {z(g[2], 2)} mm"
             n = sum(t.art == "bauteil" for t in p.teile)
             cu = any(t.art == "kupfer" for t in p.teile)
-            self.masse.setText(f"{z(b[0] - a[0], 1)} × {z(b[1] - a[1], 1)} × {z(b[2] - a[2], 2)} mm, {n} Bauteile" + (", Leiterbahnen vorhanden" if cu else ""))
+            self.masse.setText(("" if len(bretter) == 1 else f"{len(bretter)} verbundene Platinen: ") + ("; ".join(mass(t) for t in bretter[:4])) +
+                               (" …" if len(bretter) > 4 else "") + f", {n} Bauteile" + (", Leiterbahnen vorhanden" if cu else ""))
+        self._sperre += 1
+        self.brett_nr = min(self.brett_nr, max(len(bretter) - 1, 0))
+        for w, erste in ((self.brett_wahl, ()), (self.m_rahmen, (("alle Platinen", -1),))):
+            w.clear()
+            for n, i in (*erste, *((t.name + (f" ({t.typ})" if t.typ else ""), i) for i, t in enumerate(bretter))):
+                w.addItem(n, i)
+        self.brett_wahl.waehle(self.brett_nr)
+        self.m_rahmen.waehle(self.p.rahmen)
+        self._sperre -= 1
+        for w in (self.brett_wahl, self.brett_name, self.m_rahmen, self.m_rahmen_name):
+            w.setVisible(len(bretter) > 1)
         self.masse.setVisible(bool(p))
         for w in (self.b_start, self.b_ermitteln, self.k_setzen, self.b_koord, self.b_markieren):
             w.setEnabled(bool(p) and self.arbeit is None)
         self.lagen_grau()
 
     def lagen_grau(self):
-        innen = self.p.aufbau.lagen > 2
+        innen = self._aufbau().lagen > 2
         self.dk_i.setEnabled(innen)
         self.cu_i.setEnabled(innen)
-        self.dk_u.setEnabled(self.p.aufbau.lagen > 1)
+        self.dk_u.setEnabled(self._aufbau().lagen > 1)
+
+    def _aufbau(self) -> ws.Platinenaufbau:
+        """Aufbau der Platine, die unter „Gilt für“ gewählt ist."""
+        b = self.p.platine.bretter if self.p.platine else []
+        return (b[self.brett_nr].aufbau if self.brett_nr < len(b) else None) or self.p.aufbau
+
+    def _brett_gewaehlt(self, *_):
+        if not self._sperre:
+            self.brett_nr = self.brett_wahl.currentData()
+            self._alles_zeigen()
+
+    def _rahmenbretter(self) -> list:
+        """Platinen, um die der Rahmen im Wärmebild liegt."""
+        b = self.p.platine.bretter
+        return [b[self.p.rahmen]] if 0 <= self.p.rahmen < len(b) else b
 
     def _bild_zeigen(self):
         b = self.p.bild
@@ -803,7 +844,7 @@ class Hauptfenster(QMainWindow):
             self.f_min.setValue(b.grenzen[0])
             self.f_max.setValue(b.grenzen[1])
             self._sperre -= 1
-        self.bildansicht.setze(b, self.p.platine.teile[0] if self.p.platine else None, self.p.teile, self.p.ecken, self.p.seite)
+        self.bildansicht.setze(b, self._rahmenbretter() if self.p.platine else None, self.p.teile, self.p.ecken, self.p.seite, self.p.messung_mit_kk)
         self._messbild()
         self._faerbungen()
         self._bildtext()
@@ -877,7 +918,8 @@ class Hauptfenster(QMainWindow):
             self.a_auf.setMenu(None)
         else:
             self.a_auf.setText("Aufsetzen auf ▾")
-            m.addAction("Platine, Rückseite Mitte", lambda: self._aufsetzen_auf(None))
+            for q in self.p.platine.bretter:
+                m.addAction(f"{q.name}, Rückseite Mitte", lambda q=q: self._aufsetzen_auf(q))
             m.addSeparator()
             for q in sorted((q for q in self.p.teile if q.art == "bauteil"), key=lambda q: (-q.leistung, -float(np.prod((q.kasten[1] - q.kasten[0])[:2]))))[:30]:
                 m.addAction(q.name + (f"   ({watt(q.leistung)})" if q.leistung else ""), lambda q=q: self._aufsetzen_auf(q))
@@ -924,10 +966,12 @@ class Hauptfenster(QMainWindow):
     def _aufbau_geaendert(self, *_):
         if self._sperre:
             return
-        self.p.aufbau = ws.Platinenaufbau(self.traeger.currentData(), self.kupfer.currentData(), self.cu_i.currentData(), self.lagen.currentData(),
-                                          self.dk_o.value() / 100, self.dk_u.value() / 100, self.dk_i.value() / 100, self.vias.value())
-        if self.p.platine:
-            self.p.platine.teile[0].werkstoff = "FR4"
+        a = ws.Platinenaufbau(self.traeger.currentData(), self.kupfer.currentData(), self.cu_i.currentData(), self.lagen.currentData(),
+                              self.dk_o.value() / 100, self.dk_u.value() / 100, self.dk_i.value() / 100, self.vias.value())
+        if self.brett_nr:                                              # solange nichts anderes eingestellt ist, gilt der Aufbau der ersten Platine für alle
+            self.p.platine.bretter[self.brett_nr].aufbau = a
+        else:
+            self.p.aufbau = a
         self.lagen_grau()
         self._abgleich_weg()
         self._geaendert()
@@ -937,8 +981,12 @@ class Hauptfenster(QMainWindow):
             return
         m = self.p.messung
         m.temperatur = kurve.Kurve.konstant(self.m_temp.value())
+        kk = self.p.messung_mit_kk
         m.lage, m.auflage, self.p.gesamt, self.p.messung_mit_kk = self.m_lage.currentData(), self.m_auflage.currentData(), self.m_gesamt.value(), self.m_kk.isChecked()
         self._abgleich_weg()
+        if kk != self.p.messung_mit_kk:                                # davon hängt ab, worauf das Bild liegt
+            self._bild_zeigen()
+            self._fuehler_aus_marken()
         self._geaendert(ergebnis=False)
 
     def _umgebung_temp(self, w):
@@ -1088,7 +1136,7 @@ class Hauptfenster(QMainWindow):
         art, liste, vorrat = r
         if art == "platine":
             self.p.platine, self.p.anbau, self.p.zusatz, self.p.fuehler = liste[0], liste[1:], [], []
-            self.p.ecken = None
+            self.p.ecken, self.p.rahmen, self.brett_nr = None, -1, 0
             self.p.messung_mit_kk = len(liste) > 1
             self.b_markieren.setChecked(False)
             self.ansicht.vorrat = vorrat
@@ -1098,7 +1146,8 @@ class Hauptfenster(QMainWindow):
             if self.p.bild:
                 self.ausrichten_auto(False)
             n = sum(t.art == "bauteil" for t in liste[0].teile)
-            self.status.setText(f"Platine erkannt, {n} Bauteile zugeordnet" + (
+            k = len(liste[0].bretter)
+            self.status.setText((f"Platine erkannt, {n} Bauteile zugeordnet" if k == 1 else f"{k} verbundene Platinen erkannt, {n} Bauteile zugeordnet") + (
                 f", am Namen als Kühlkörper erkannt: {', '.join(e.teile[0].name for e in liste[1:4])}{' …' if len(liste) > 4 else ''}" if len(liste) > 1 else "") + _ersatzhinweis(liste[0].roh))
         else:
             for e, passt in liste:
@@ -1145,7 +1194,8 @@ class Hauptfenster(QMainWindow):
         self.reiter.setCurrentIndex(1)
         self._geaendert(ergebnis=False)
         if not b.marken:
-            self.status.setText("Das Bild enthält keine Messpunkte. Falls sie in Wärmebild-Studio gesetzt wurden, die Datei „.jpg.wbs.json“ neben das Bild legen.")
+            self.status.setText((self.status.text() + ". " if self.p.platine else "") +
+                                "Das Bild enthält keine Messpunkte. Falls sie in Wärmebild-Studio gesetzt wurden, die Datei „.jpg.wbs.json“ neben das Bild legen.")
 
     def _begleit(self, pfad):
         if self.p.bild is None:
@@ -1386,13 +1436,13 @@ class Hauptfenster(QMainWindow):
         q = t.dreiecke[t.koerper == i].reshape(-1, 3)
         lo, hi = q.min(0), q.max(0)
         aus = []
-        if t.art == "bauteil":
+        if t.art == "bauteil" or t in self.p.platine.bretter[1:]:
             aus.append((f"Ganzes Teil „{t.name}“ ({len(t.nummern)} Körper, {mass(*t.kasten)})" if len(t.nummern) > 1 else f"„{t.name}“ ({mass(lo, hi)})", t.nummern, None))
         g = modell.gleichfarbig(t, k)
         if t.art == "bauteil" and 1 < len(g) < len(t.nummern):
             w = t.dreiecke[np.isin(t.koerper, np.nonzero(np.isin(t.nummern, g))[0])].reshape(-1, 3)
             aus.append((f"Alle Körper in dieser Farbe ({len(g)} Körper, {mass(w.min(0), w.max(0))})", g, None))
-        if len(t.nummern) > 1 or t.art == "platine":
+        if len(t.nummern) > 1 or t is self.p.platine.teile[0]:
             aus.append((f"Nur der angeklickte Körper ({mass(lo, hi)})", np.array([k]), None))
         for e in self.p.anbau:                                        # Rippen und Grundplatte sind oft einzelne Körper
             if e.aus_platine and e.art == "kuehlkoerper":
@@ -1424,6 +1474,8 @@ class Hauptfenster(QMainWindow):
         t, e = self.p.teile[i], self._markierung(self.wahl)
         if art != t.art and e is not None:
             self._umordnen([e], None if art == "bauteil" else t.nummern, art)
+        elif art == "bauteil" and t in self.p.platine.bretter[1:]:
+            self._umordnen([], bretter=[q.nummern for q in self.p.platine.bretter if q is not t])
         elif art != t.art:
             self._markieren(t, self.klick[1] if self.klick and self.klick[0] == t.nr else None, art)
         self._auswahl_zeigen()                                        # bei „Abbrechen“ im Menü zurück auf die alte Art
@@ -1431,19 +1483,27 @@ class Hauptfenster(QMainWindow):
     def _tabelle_art(self, nr, art):
         """Aus der Tabelle: ein oder mehrere Teile, die zusammen ein Kühlkörper oder Gehäuse werden, oder wieder Bauteile."""
         weg = [e for e in (self._markierung(q) for q in nr) if e is not None]
-        frei = [t.nummern for t in self.p.platine.teile if t.nr in nr and t.art == "bauteil"]
+        frei = [t.nummern for t in self.p.platine.teile if t.nr in nr and (t.art == "bauteil" or t in self.p.platine.bretter[1:])]
+        bretter = self.p.platine.bretter
         if art == "bauteil":
-            if weg:
-                self._umordnen(weg)
+            ab = [t for t in bretter[1:] if t.nr in nr]
+            if weg or ab:
+                self._umordnen(weg, bretter=[t.nummern for t in bretter if t not in ab] if ab else None)
         elif frei or weg:
             self._umordnen(weg, np.concatenate([*frei, *(e.teile[0].nummern for e in weg)]), art)
 
-    def _umordnen(self, weg, nummern=None, art="kuehlkoerper"):
-        """Hebt die Markierungen ``weg`` auf und markiert die Körper ``nummern``. Alle anderen Eingaben bleiben erhalten."""
+    def _umordnen(self, weg, nummern=None, art="kuehlkoerper", bretter=None):
+        """Hebt die Markierungen ``weg`` auf und markiert die Körper ``nummern``. Alle anderen Eingaben bleiben erhalten.
+
+        bretter: Körpernummern je Platine, wenn sich nur ändert, was als Platine zählt.
+        """
         p, alt = self.p, self.p.platine
         if self.arbeit or alt is None:
             return
         bleibt = [e for e in p.anbau if e not in weg]
+        if art == "platine" and nummern is not None:                  # eine weitere Platine
+            bretter, nummern = [*(t.nummern for t in alt.bretter), np.asarray(nummern)], None
+        lage = self._lage() if p.ecken is not None and p.bild is not None else None
         erste = nummern is not None and art == "kuehlkoerper" and not any(e.art == "kuehlkoerper" for e in p.anbau)
         vorlagen = [t for e in weg for t in e.vorher]
         # Messpunkte hängen an Körpern der Datei und wandern mit ihnen
@@ -1454,7 +1514,7 @@ class Hauptfenster(QMainWindow):
             a.melde(0.1, "Bauteile werden neu zugeordnet")
             dazu = [] if nummern is None else [np.unique(np.concatenate([np.asarray(nummern), *(e.teile[0].nummern for e in weg)]))]
             ohne = np.concatenate([np.zeros(0, np.int64), *(t.nummern for e in bleibt if e.aus_platine for t in e.teile), *dazu])
-            platine, e = modell.neu_ordnen(alt, ohne, vorlagen), None
+            platine, e = modell.neu_ordnen(alt, ohne, vorlagen, bretter), None
             platine.inhalt = alt.inhalt
             if dazu:
                 name = max((q.teile[0] for q in weg), key=lambda t: t.volumen.sum()).name if weg else ""
@@ -1484,6 +1544,9 @@ class Hauptfenster(QMainWindow):
                     f.ort = tuple(float(x) for x in m @ np.asarray(f.ort) + v)
                 p.zusatz, p.ecken = [], None
             p.platine, p.anbau = platine, neue
+            p.rahmen = p.rahmen if p.rahmen < len(platine.bretter) else -1
+            if p.ecken is not None and lage is not None:              # der Rahmen liegt vielleicht um andere Platinen, die Ausrichtung bleibt
+                p.ecken = lage.ins_bild(ausrichten.platinenecken(self._rahmenbretter()))
             besitzer = {int(k): t.nr for q in (platine, *(q for q in neue if q.aus_platine)) for t in q.teile for k in t.nummern}
             for f, k in haengt:
                 f.teil = besitzer.get(k, f.teil)
@@ -1502,7 +1565,8 @@ class Hauptfenster(QMainWindow):
                 self.status.setText(f"„{e.teile[0].name}“ ist jetzt {'ein Kühlkörper' if e.art == 'kuehlkoerper' else 'Gehäuse'}: {e.teile[0].werkstoff}, {e.kontakt}. "
                                     "Ändern lässt sich das links unter „Kühlkörper und Gehäuse“.")
             else:
-                self.status.setText("Markierung aufgehoben, das Teil zählt wieder zur Bestückung")
+                self.status.setText("Markierung aufgehoben, das Teil zählt wieder zur Bestückung" if bretter is None else
+                                    f"Das Modell hat jetzt {len(platine.bretter)} Platine{'n' if len(platine.bretter) > 1 else ''}")
             self._geaendert()
         self._starte(aufgabe, fertig, "Bauteile werden neu zugeordnet", kern=False, oben=True)
 
@@ -1516,8 +1580,8 @@ class Hauptfenster(QMainWindow):
         e, _ = self._anbau_aktuell()
         if e is None:
             return
-        if t is None:
-            a, b = self.p.platine.teile[0].kasten
+        if t.art == "platine":
+            a, b = t.kasten
             modell.aufsetzen(e, [*((a + b) / 2)[:2], a[2]], (0, 0, -1))
         elif t.kasten[1][2] > 0.05:
             modell.aufsetzen(e, [*t.mitte[:2], t.kasten[1][2]], (0, 0, 1))
@@ -1593,12 +1657,13 @@ class Hauptfenster(QMainWindow):
         self.w_stoff.setEnabled(t.art != "platine")
         if t.art == "platine":
             self.w_stoff.clear()
-            self.w_stoff.addItem(self.p.aufbau.traeger, self.p.aufbau.traeger)
+            traeger = (t.aufbau or self.p.aufbau).traeger
+            self.w_stoff.addItem(traeger, traeger)
         else:
             self._stoffliste(self.w_stoff, t.art, t.werkstoff)
         bt = t.art == "bauteil"
         for w in (self.w_art, self.w_art_name):
-            w.setVisible(t.nummern is not None and (bt and t in self.p.platine.teile or self._markierung(t.nr) is not None))
+            w.setVisible(t.nummern is not None and (bt and t in self.p.platine.teile or t in self.p.platine.bretter[1:] or self._markierung(t.nr) is not None))
         self.w_art.waehle(t.art)
         for w in (self.w_anb, self.w_anb_name, self.w_vias, self.w_vias_name):
             w.setVisible(bt)
@@ -1682,39 +1747,92 @@ class Hauptfenster(QMainWindow):
         self.bildansicht.namen = an
         self.bildansicht.update()
 
-    def ausrichten_auto(self, melden=True):
+    def ausrichten_auto(self, melden=True, seite_suchen=True):
         if not (self.p.bild and self.p.platine):
             return
-        self.p.ecken, t = ausrichten.vorschlag(self.p.bild, self.p.platine.teile[0], self.p.teile, self.p.seite)
+        teile, grund = self._bildteile(), ""
+        if seite_suchen:
+            self.p.seite, grund = ausrichten.seite_vorschlag(self.p.bild, self._rahmenbretter(), teile)
+        self.p.ecken, t = ausrichten.vorschlag(self.p.bild, self._rahmenbretter(), teile, self.p.seite)
         self._ecken_neu()
-        self.status.setText(f"Ausgerichtet: {t}")
+        self.ansicht.seite_zeigen(self.p.seite)
+        self.status.setText(f"Ausgerichtet: {t}. Das Bild liegt auf der {self._seitenname()}" + (f", {grund}" if grund else ". Zeigt das Bild die andere, im Reiter „Wärmebild“ auf „Andere Seite“ klicken" if seite_suchen else ""))
+
+    def _bildteile(self) -> list:
+        """Teile, die bei der Aufnahme dabei waren."""
+        return [t for t in self.p.teile if t.art != "gehaeuse" and (t.art != "kuehlkoerper" or self.p.messung_mit_kk)]
+
+    def _seitenname(self) -> str:
+        return "Oberseite" if self.p.seite > 0 else "Unterseite"
+
+    def _rahmen_gewaehlt(self, *_):
+        if self._sperre or not self.p.platine:
+            return
+        alt = self._lage() if self.p.ecken is not None else None
+        self.p.rahmen = self.m_rahmen.currentData()
+        if alt is not None:                                            # die Ausrichtung bleibt, nur der Rahmen liegt um etwas anderes
+            self.p.ecken = alt.ins_bild(ausrichten.platinenecken(self._rahmenbretter()))
+            self._ecken_neu()
 
     def _ecken_neu(self):
         self._abgleich_weg()
-        self.bildansicht.setze(self.p.bild, self.p.platine.teile[0], self.p.teile, self.p.ecken, self.p.seite)
+        self._sperre += 1
+        self.m_seite.waehle(self.p.seite)
+        self._sperre -= 1
+        self.bildansicht.setze(self.p.bild, self._rahmenbretter(), self.p.teile, self.p.ecken, self.p.seite, self.p.messung_mit_kk)
         self._messbild()
         self._fuehler_aus_marken()
         self._faerbungen()
         self._geaendert(ergebnis=False)
 
     def _ecken_gezogen(self):
-        self.p.ecken = self.bildansicht.ecken.copy()
+        self.p.ecken, alt = self.bildansicht.ecken.copy(), self.p.seite
+        self.p.seite = ausrichten.seite_aus_ecken(self.p.ecken)        # Bild und Seite passen so immer zusammen, nichts scheint durch die Platine
         self._ecken_neu()
+        if self.p.seite != alt:
+            self._seite_melden()
+        else:
+            self.status.setText("Ausrichtung geändert" + self._namen_daneben())
 
     def _ecken_drehen(self):
         if self.p.ecken is not None:
             self.p.ecken = ausrichten.drehen(self.p.ecken)
             self._ecken_neu()
+            self.status.setText("Bild um 90° gedreht" + self._namen_daneben())
+
+    def _seite_melden(self):
+        self.ansicht.seite_zeigen(self.p.seite)
+        self.status.setText(f"Das Bild liegt jetzt auf der {self._seitenname()} der Platine" + self._namen_daneben())
+
+    def _namen_daneben(self) -> str:
+        """Hinweis, wenn benannte Messpunkte weit neben ihren Bauteilen liegen: Dann stimmt die Seite oder die Drehung nicht."""
+        paare, lage = ausrichten.paare_nach_namen(self.p.bild.marken, self._bildteile()), self._lage()
+        if len(paare) < 2:
+            return ""
+        ab = np.linalg.norm(lage.auf_platine([self.p.bild.ort(m) for m, _ in paare]) - [t.mitte[:2] for _, t in paare], axis=1)
+        if np.median(ab) < 0.12 * np.linalg.norm(np.ptp(lage.welt, 0)):
+            return ""
+        i = int(np.argmax(ab))
+        return f". Achtung, die Namen der Messpunkte passen nicht dazu: {paare[i][0].name} liegt {ab[i]:.0f} mm neben seinem Bauteil"
 
     def _ecken_spiegeln(self):
-        if self.p.ecken is not None:
-            self.p.ecken = ausrichten.spiegeln(self.p.ecken)
-            self._ecken_neu()
+        self._seite_wechseln(-self.p.seite)
 
     def _seite(self, *_):
         if not self._sperre:
-            self.p.seite = self.m_seite.currentData()
-            self.ausrichten_auto()
+            self._seite_wechseln(self.m_seite.currentData())
+
+    def _seite_wechseln(self, seite):
+        """Das Bild zeigt die andere Seite. Der Rahmen bleibt im Bild stehen, wo er ist."""
+        self.p.seite = seite
+        if self.p.bild is None or self.p.platine is None:
+            return
+        if self.p.ecken is None:
+            self.ausrichten_auto(seite_suchen=False)
+            return
+        self.p.ecken = ausrichten.andere_seite(self.p.ecken, self.p.bild, self._rahmenbretter(), self._bildteile(), seite)
+        self._ecken_neu()
+        self._seite_melden()
 
     def _marken_geaendert(self):
         self._abgleich_weg()
@@ -1730,7 +1848,7 @@ class Hauptfenster(QMainWindow):
         self._bildtext()
 
     def _lage(self):
-        return ausrichten.Ausrichtung(self.p.ecken, self.p.platine.teile[0], self.p.seite)
+        return ausrichten.Ausrichtung(self.p.ecken, self._rahmenbretter(), self.p.seite)
 
     def _messbild(self):
         p = self.p
@@ -1738,7 +1856,7 @@ class Hauptfenster(QMainWindow):
             self.ansicht.messbild_setzen(None)
             return
         a = self.abgleich
-        self.ansicht.messbild_setzen(Messbild(p.bild, self._lage(), a.netz if a else None, a.feld if a else None))
+        self.ansicht.messbild_setzen(Messbild(p.bild, self._lage(), a.netz if a else None, a.feld if a else None, p.messung_mit_kk))
 
     def _fuehler_aus_marken(self):
         """Zu jedem Messpunkt im Wärmebild gibt es einen Fühler an derselben Stelle des Modells."""
@@ -1747,19 +1865,20 @@ class Hauptfenster(QMainWindow):
         if p.bild is not None and p.ecken is not None and p.platine is not None:
             lage, neu = self._lage(), []
             paare = {id(m): t for m, t in ausrichten.paare_nach_namen(p.bild.marken, p.teile)}
-            brett = p.platine.teile[0]
-            a, b = brett.kasten
             for m in p.bild.marken:
                 q = lage.auf_platine([p.bild.ort(m)])[0]
-                t = paare.get(id(m)) or modell.teil_unter(p.teile, *q, p.seite, ("bauteil", "kuehlkoerper") if p.messung_mit_kk else ("bauteil",))
+                t = paare.get(id(m))
+                if t is not None and t.art == "bauteil" and not modell.sitzt_auf(t, p.platine.bretter, p.seite):
+                    q, t = t.mitte[:2], None                           # Bauteil auf der abgewandten Seite: Gemessen wird die Platine davor
+                t = t or modell.teil_unter(p.teile, *q, p.seite, ("bauteil", "kuehlkoerper") if p.messung_mit_kk else ("bauteil",))
                 if t is not None:
                     c, d = t.kasten
                     q = np.clip(q, c[:2] + 0.2 * (d - c)[:2], d[:2] - 0.2 * (d - c)[:2])
                     h = d[2] if p.seite > 0 else c[2]
-                elif (q < a[:2]).any() or (q > b[:2]).any():
-                    continue
+                elif (t := modell.brett_unter(p.platine.bretter, *q, p.seite)) is not None:
+                    h = t.kasten[1][2] if p.seite > 0 else t.kasten[0][2]
                 else:
-                    t, h = brett, b[2] if p.seite > 0 else a[2]
+                    continue
                 neu.append(Fuehler(m.name, (float(q[0]), float(q[1]), float(h)), t.nr, m.name))
             p.fuehler = neu + p.fuehler
         self._punkte_neu()
@@ -1777,8 +1896,7 @@ class Hauptfenster(QMainWindow):
             return
         alt = [t for t in p.zusatz if t.quelle != "hand"]
         ohne = [t for t in p.teile if t not in alt]
-        a, b = p.platine.teile[0].kasten
-        neue = quellen.fehlende_quellen(p.bild, lage, ohne, tu, b[2] - a[2])
+        neue = quellen.fehlende_quellen(p.bild, lage, ohne, tu)
         teile = [*p.platine.teile, *(t for t in p.zusatz if t.quelle == "hand"), *neue]
         kont = p.kontakte()
         if p.messung_mit_kk:
@@ -2007,8 +2125,8 @@ class Hauptfenster(QMainWindow):
             self.kacheln["teil"].setze(teile[n].name, grad(sp[n]))
         else:
             self.kacheln["teil"].setze("–")
-        n = e.netz.brett
-        self.kacheln["platine"].setze(grad(sp[n]), f"{z(sp[n] - e.ende_umgebung, 0)} K über Umgebung")
+        n = max(e.netz.bretter, key=lambda n: np.nan_to_num(sp[n], nan=-np.inf))
+        self.kacheln["platine"].setze(grad(sp[n]), f"{z(sp[n] - e.ende_umgebung, 0)} K über Umgebung" + (f", {teile[n].name}" if len(e.netz.bretter) > 1 else ""))
         tau = e.zeitkonstante()
         self.kacheln["tau"].setze(dauer(tau) if np.isfinite(tau) else "–", "heißeste Stelle")
         an = [n for n, t in enumerate(teile) if t.art in ("kuehlkoerper", "gehaeuse") and np.isfinite(sp[n])]
@@ -2209,10 +2327,10 @@ class Hauptfenster(QMainWindow):
             wahl = [i for i, t in enumerate(e.teile) if (t.art == "bauteil") == (art == "teile") and t.art not in ("platine", "kupfer") and np.isfinite(e.hoechst_ende[i])]
             wahl = sorted(wahl, key=lambda i: -np.nanmax(e.hoechst[i]))[:5]
             if art == "teile":
-                wahl.append(e.netz.brett)
+                wahl = wahl[:max(6 - len(e.netz.bretter), 3)] + e.netz.bretter[:3]
             for n, i in enumerate(wahl):
                 r.append((e.zeiten, e.hoechst[i], e.teile[i].name, theme.REIHEN[n], False))
-            gr = {e.teile[i].grenze for i in wahl if i != e.netz.brett and e.teile[i].grenze}
+            gr = {e.teile[i].grenze for i in wahl if i not in e.netz.bretter and e.teile[i].grenze}
             if gr:
                 g.append((min(gr), f"zulässig {z(min(gr), 0)} °C"))
         if r:

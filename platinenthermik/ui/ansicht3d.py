@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numba import njit
@@ -28,6 +28,7 @@ from vtkmodules.vtkRenderingCore import (  # noqa: E402
 
 from ..kern import anzeigenetz  # noqa: E402
 from ..kern.ablesen import Ableser  # noqa: E402
+from ..kern.sicht import verdeckt  # noqa: E402
 from ..kern.zahlen import dauer, grad, z  # noqa: E402
 from . import theme  # noqa: E402
 from .bildflaeche import ALS_BILD, Bildflaeche  # noqa: E402
@@ -161,7 +162,9 @@ def vorbereiten(teile, vorrat=None) -> list:
 
 def leser_bauen(gruppe: Gruppe, netz, teile) -> Ableser:
     """Verknüpft die Punkte des Anzeigenetzes mit den Zellen ihres Teils. Teile, die das Gitter nicht auflöst, zeigen die Platine darunter."""
-    ersatz = np.array([netz.brett if t.art == "kupfer" else i for i, t in enumerate(teile)], np.int32)
+    nach = {t.nr: i for i, t in enumerate(netz.teile)}
+    brett = [netz.bretter[min(t.brett, len(netz.bretter) - 1)] for t in teile]
+    ersatz = np.array([b if t.art == "kupfer" else nach.get(t.nr, b) for t, b in zip(teile, brett)], np.int32)
     p = gruppe.punkte.astype(np.float64)
     a = Ableser(netz, p, ersatz[gruppe.vt])
     if not a.ok.all():                                    # weit weg von der nächsten Zelle (dünne Stifte): nächste Zelle desselben Teils suchen
@@ -172,6 +175,7 @@ def leser_bauen(gruppe: Gruppe, netz, teile) -> Ableser:
         for nr in np.unique(gruppe.vt[~a.ok]):
             f = np.flatnonzero(~a.ok & (gruppe.vt == nr))
             c = np.flatnonzero(netz.teil == ersatz[nr])
+            c = c if len(c) else np.flatnonzero(netz.teil == brett[nr])
             c = c if len(c) else np.flatnonzero(netz.teil == netz.brett)
             a.ix[f, 0], a.w[f, 0] = c[cKDTree(orte[c]).query(p[f])[1]], 1.0
         a.ok[:] = True
@@ -185,6 +189,7 @@ class Messbild:
     lage: object
     netz: object = None
     feld: np.ndarray | None = None
+    mit_kk: bool = False                     # Kühlkörper war bei der Aufnahme montiert
     leser: dict = field(default_factory=dict)
 
 
@@ -295,6 +300,7 @@ class Ansicht3D(QWidget):
         self.ebene = vtkPlane()
         self._schnitt = self._luft = self._waerme = None
         self._blick = ("", np.zeros(3))
+        self._verdeckt = None, {}
         self.titeltext = ""
         self.uhr = QTimer(self)
         self.uhr.setInterval(33)
@@ -481,13 +487,17 @@ class Ansicht3D(QWidget):
         self._uhr()
 
     def messbild_setzen(self, m: Messbild | None):
-        self.mess = m
-        if m is None and self.modus in (MESSUNG, NACHRECHNUNG, ABWEICHUNG):
+        self.mess, zeigt = m, self.modus in (MESSUNG, NACHRECHNUNG, ABWEICHUNG)
+        if m is None and zeigt:
             self.modus = MODELL
         if m is not None and m.feld is not None:
+            dabei = {t.nr for t in m.netz.teile}
             for n, g in enumerate(self.gruppen):
-                if g.art == "platine":
-                    m.leser[n] = leser_bauen(g, m.netz, m.netz.teile) if len(m.netz.teile) >= int(g.vt.max()) + 1 else None
+                if g.art == "platine" or g.art == "kuehlkoerper" and all(self.teile[i].nr in dabei for i in np.unique(g.vt)):
+                    m.leser[n] = leser_bauen(g, m.netz, self.teile)
+        if zeigt and self.gruppen:                              # sonst läge das Bild nach dem Verschieben des Rahmens noch auf der alten Stelle
+            self.einfaerben()
+            self.zeichne()
 
     def grenzen(self):
         """Farbgrenzen der gerade gezeigten Größe."""
@@ -550,7 +560,7 @@ class Ansicht3D(QWidget):
                 f = farben(np.sqrt(np.maximum(g.leser.werte(q), 0) / self._fluss_max), theme.SKALA_FLUSS, 0, 1)
                 licht = (0.62, 0.42, 0.05)
             elif self.modus in (MESSUNG, NACHRECHNUNG, ABWEICHUNG):
-                if g.art != "platine":
+                if g.art != "platine" and not (g.art == "kuehlkoerper" and self.mess.mit_kk):
                     f = np.full((len(g.punkte), 3), (70, 76, 86), np.uint8)
                 else:
                     f = self._messfarben(n, g)
@@ -568,6 +578,12 @@ class Ansicht3D(QWidget):
         m, s = self.mess, self.mess.lage.seite
         gem = m.lage.temperatur(m.bild, g.punkte[:, :2] * 1e3).astype(np.float32)
         gem[g.normalen[:, 2] * s < -0.3] = np.nan               # Rückseite sieht die Kamera nicht
+        k = s, m.mit_kk, tuple((id(t.dreiecke), t.aktiv, t.art) for t in self.teile)
+        if self._verdeckt[0] != k:                              # und nichts, was unter einer anderen Platine oder einem Kühlkörper liegt
+            self._verdeckt = k, {}
+        if n not in self._verdeckt[1]:
+            self._verdeckt[1][n] = verdeckt(g.punkte * 1e3, g.vt, [t if t.art != "kuehlkoerper" or m.mit_kk else replace(t, aktiv=False) for t in self.teile], s)
+        gem[self._verdeckt[1][n]] = np.nan
         a, b = self.grenzen()
         if self.modus == MESSUNG:
             return farben(gem, theme.SKALEN[self.palette], a, b)
@@ -981,7 +997,7 @@ class Ansicht3D(QWidget):
             iso, hoch = zz + 0.38 * auf - 0.55 * np.cross(auf, zz), auf
         steht = auf if abs(auf[2]) < 0.5 else np.array([0, 1.0, 0])
         richt = {"iso": (iso, hoch), "oben": (zz, steht), "unten": (-zz, steht), "vorn": ((0, -1.0, 0), zz), "hinten": ((0, 1.0, 0), zz),
-                 "links": ((-1.0, 0, 0), zz), "rechts": ((1.0, 0, 0), zz)}
+                 "links": ((-1.0, 0, 0), zz), "rechts": ((1.0, 0, 0), zz), "iso_unten": (iso * [1.0, 1.0, -1.0], hoch)}
         d, hoch = (np.array(q, float) for q in richt[name])
         d /= np.linalg.norm(d)
         if abs(hoch @ d) > 0.98:
@@ -998,6 +1014,14 @@ class Ansicht3D(QWidget):
         self._schnittseite()
         if malen:
             self.zeichne()
+
+    def seite_zeigen(self, seite):
+        """Dreht die Ansicht nur dann, wenn die gewünschte Seite der Platine gerade abgewandt ist."""
+        cam = self.ren.GetActiveCamera()
+        if self.gruppen and (cam.GetPosition()[2] - cam.GetFocalPoint()[2]) * seite <= 0:
+            self.blick("iso")
+            if (cam.GetPosition()[2] - cam.GetFocalPoint()[2]) * seite <= 0:
+                self.blick("iso_unten")
 
     def _druck(self, *_):
         self._start = self.iren.GetEventPosition()

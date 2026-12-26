@@ -11,7 +11,7 @@ import numpy as np
 
 from . import werkstoffe as ws
 from .ausrichten import Ausrichtung, paare_nach_namen
-from .modell import Teil, _metallisch, teil_unter
+from .modell import Teil, _metallisch, brett_unter, sitzt_auf, teil_dahinter, teil_unter
 
 
 @dataclass
@@ -34,46 +34,46 @@ class Abgleich:
     neue: list = field(default_factory=list)
 
 
-def ersatzquelle(name, x, y, seite, dicke, breite=4.0) -> Teil:
-    """Kleiner Heizkörper für einen warmen Messpunkt, an dem die STEP-Datei kein Bauteil enthält."""
+def ersatzquelle(name, x, y, seite, brett, breite=4.0) -> Teil:
+    """Kleiner Heizkörper für einen warmen Messpunkt auf der Platine ``brett``, an dem die STEP-Datei kein Bauteil enthält."""
     h = 0.8
-    z0, z1 = (0.0, h) if seite > 0 else (-dicke - h, -dicke)
+    u, o = (q[2] for q in brett.kasten)
+    z0, z1 = (o, o + h) if seite > 0 else (u - h, u)
     b = breite / 2
     e = np.array([[x + sx * b, y + sy * b, q] for q in (z0, z1) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
     f = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
     t = Teil(name, "Ersatz aus dem Wärmebild", "bauteil", e[np.array(f)], np.zeros(12, int), np.array([breite**2 * h]), np.array([[0.55, 0.32, 0.20]]))
-    t.werkstoff, t.anbindung, t.grenze = "IC-Gehäuse (Epoxid)", "Lötfläche (sehr gut)", 125.0
+    t.werkstoff, t.anbindung, t.grenze, t.brett = "IC-Gehäuse (Epoxid)", "Lötfläche (sehr gut)", 125.0, brett.brett
     return t
 
 
-def fehlende_quellen(bild, lage: Ausrichtung, teile, tu, dicke) -> list:
+def fehlende_quellen(bild, lage: Ausrichtung, teile, tu) -> list:
     """Ersatzquellen für warme Messpunkte auf blanker Platine."""
     aus = []
-    ew = lage.welt
+    bretter = [t for t in teile if t.art == "platine"]
     spanne = max(bild.spanne()[1] - tu, 1.0)
     benannt = {id(m) for m, _ in paare_nach_namen(bild.marken, teile)}
     for m in bild.marken:
         if id(m) in benannt:
             continue
         p = lage.auf_platine([bild.ort(m)])[0]
-        if (p < ew.min(0)).any() or (p > ew.max(0)).any() or teil_unter(teile, *p, lage.seite) is not None:
+        brett = brett_unter(bretter, *p, lage.seite)
+        if brett is None or teil_unter(teile, *p, lage.seite) is not None or teil_dahinter(teile, *p, lage.seite) is not None:
             continue
         r = 9.0                                             # nur wenn der Punkt wärmer ist als seine Umgebung
         ring = lage.temperatur(bild, p + r * np.stack([np.cos(np.linspace(0, 6.28, 16)), np.sin(np.linspace(0, 6.28, 16))], 1))
         if bild.wert(m) - np.nanmedian(ring) > max(0.06 * spanne, 1.0):
-            aus.append(ersatzquelle(m.name, *p, lage.seite, dicke))
+            aus.append(ersatzquelle(m.name, *p, lage.seite, brett))
     return aus
 
 
-def _oberste_zelle(netz, x, y, seite, nur_platine=False):
-    """Zelle, die man an der Stelle (m) von der gewählten Seite sieht, und ihr Teil."""
+def _oberste_zelle(netz, x, y, seite):
+    """Zelle, die man an der Stelle (m) von der gewählten Seite sieht."""
     g = netz.g
     i = np.clip(np.searchsorted(g.x, x, side="right") - 1, 0, g.form[0] - 1)
     j = np.clip(np.searchsorted(g.y, y, side="right") - 1, 0, g.form[1] - 1)
     s = netz.idx[i, j]                                      # (n, nz)
     ok = s >= 0
-    if nur_platine:
-        ok &= netz.teil[np.maximum(s, 0)] == netz.brett
     ok &= ~netz.luft[np.maximum(s, 0)]
     k = s.shape[1] - 1 - np.argmax(ok[:, ::-1], 1) if seite > 0 else np.argmax(ok, 1)
     aus = s[np.arange(len(k)), k]
@@ -111,10 +111,12 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
     zeilen, ziel, gew = [], [], []                          # je Messung: (Zellen), Temperatur, Gewicht
     kaesten = [(n, *t.kasten) for n, t in enumerate(teile) if t.art == "bauteil" and t.aktiv]
     nah = np.zeros(len(frei), bool)
-    for c, d in [(c, d) for _, c, d in kaesten] + [t.kasten for t in teile if t.art == "kuehlkoerper" and t.aktiv]:
+    bretter = [teile[n] for n in netz.bretter]
+    for c, d in [(c, d) for n, c, d in kaesten if sitzt_auf(teile[n], bretter, seite)] + [t.kasten for t in teile if t.art == "kuehlkoerper" and t.aktiv]:
         nah |= ((frei > c[:2] - 0.8) & (frei < d[:2] + 0.8)).all(1)
     t_frei = lage.temperatur(bild, frei)
-    z_frei = _oberste_zelle(netz, frei[:, 0] * 1e-3, frei[:, 1] * 1e-3, seite, True)
+    z_frei = _oberste_zelle(netz, frei[:, 0] * 1e-3, frei[:, 1] * 1e-3, seite)
+    z_frei[~np.isin(netz.teil[np.maximum(z_frei, 0)], netz.bretter)] = -1          # nur, was man wirklich als blanke Platine sieht
     for p in np.flatnonzero(~nah & np.isfinite(t_frei) & (z_frei >= 0)):
         zeilen.append(np.array([z_frei[p]]))
         ziel.append(t_frei[p])
@@ -126,7 +128,16 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
     quellen = []
     for n, c, d in kaesten:
         t = teile[n]
-        if (d[2] < 0.05) if seite > 0 else (c[2] > -netz.g.dicke * 1e3 - 0.05):
+        if not sitzt_auf(t, bretter, seite):               # Bauteil auf der abgewandten Seite: Auf der Platine zeichnet es sich als warmer Fleck ab
+            qx, qy = np.meshgrid(np.linspace(c[0], d[0], 5), np.linspace(c[1], d[1], 5))
+            q = np.stack([qx.ravel(), qy.ravel()], 1)
+            zb = _oberste_zelle(netz, q[:, 0] * 1e-3, q[:, 1] * 1e-3, seite)
+            if (netz.teil[np.maximum(zb, 0)][zb >= 0] == netz.bretter[min(t.brett, len(bretter) - 1)]).sum() > 12:
+                w = np.linspace(0, 2 * np.pi, 25)[:-1]
+                um = lage.temperatur(bild, (c + d)[:2] / 2 + np.stack([np.cos(w), np.sin(w)], 1) * ((d - c)[:2] / 2 + 5))
+                tb = lage.temperatur(bild, q)
+                if np.isfinite(tb).sum() > 12 and np.isfinite(um).sum() > 8 and np.nanmean(tb) - np.nanmedian(um) > max(0.05 * spanne, 0.7) or t.nr in mit_marke:
+                    quellen.append(n)
             continue
         r = np.minimum(0.18 * (d - c)[:2], 1.0)
         qx, qy = np.meshgrid(np.linspace(c[0] + r[0], d[0] - r[0], 7), np.linspace(c[1] + r[1], d[1] - r[1], 7))
@@ -188,7 +199,8 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
             quellen.append(n)
     if not quellen:
         raise ValueError("Im Wärmebild wurde keine Wärmequelle gefunden. Bitte Messpunkte auf die warmen Bauteile setzen und die Ausrichtung prüfen.")
-    quellen.append(netz.brett)                               # Verluste in den Leiterbahnen
+    gesehen = set(netz.teil[z_frei[z_frei >= 0]].tolist())
+    quellen += [n for n in netz.bretter if n == netz.brett or n in gesehen]          # Verluste in den Leiterbahnen
     ziel, gew = np.array(ziel), np.array(gew)
     fest = {next(i for i, t in enumerate(teile) if t.nr == k): v for k, v in (fest or {}).items() if any(t.nr == k for t in teile)}
     suche = [q for q in quellen if q not in fest]
@@ -225,7 +237,7 @@ def ermitteln(netz, bild, lage: Ausrichtung, tu, gesamt=None, fest=None, abbruch
         A = np.stack([lesen(antwort[q]) for q in suche], 1)
         # leichte Dämpfung, stärker für die Platine als Ganzes: die Wärme soll den Bauteilen zugeordnet werden, wo das Bild es hergibt
         skala = np.linalg.norm(A * gew[:, None], axis=0)
-        daempf = np.diag(skala * np.where(np.array(suche) == netz.brett, 0.10, 0.012))
+        daempf = np.diag(skala * np.where(np.isin(suche, netz.bretter), 0.10, 0.012))
         p = nnls(np.vstack([A * gew[:, None], daempf]), np.concatenate([rest * gew, np.zeros(len(suche))]))[0]
         neu = np.full(netz.n, float(grund))
         for q, x in zip(suche, p):

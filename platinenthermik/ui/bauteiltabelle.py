@@ -122,13 +122,15 @@ class Bauteiltabelle(QWidget):
         if self.p is None or self.p.platine is None:
             return None
         frei = {t.nr for t in self.p.platine.teile if t.art == "bauteil"}
-        fest = {t.nr for e in self.p.anbau if e.aus_platine for t in e.teile}
+        fest = {t.nr for e in self.p.anbau if e.aus_platine for t in e.teile} | {t.nr for t in self.p.platine.bretter[1:]}
         nr = [n for n in nr if n in frei or n in fest]
         if not nr:
             return None
         m, zusammen = QMenu(self), f" ({len(nr)} Teile zusammen)" if len(nr) > 1 else ""
         m.addAction("Als Kühlkörper markieren" + zusammen, lambda: self.art.emit(nr, "kuehlkoerper"))
         m.addAction("Als Gehäuse markieren" + zusammen, lambda: self.art.emit(nr, "gehaeuse"))
+        if not any(t.nr in nr for t in self.p.platine.bretter):
+            m.addAction("Als weitere Platine markieren" + zusammen, lambda: self.art.emit(nr, "platine"))
         if any(n in fest for n in nr):
             m.addAction("Wieder Bauteil", lambda: self.art.emit(nr, "bauteil"))
         return m
@@ -153,7 +155,7 @@ class Bauteiltabelle(QWidget):
             ende = float(erg.hoechst_ende[i]) if erg is not None and i < len(erg.hoechst_ende) else np.nan
             hoch = float(np.nanmax([ende, *erg.hoechst[i]])) if np.isfinite(ende) else np.nan
             res = t.grenze - hoch if t.grenze else np.nan
-            stoff = projekt.aufbau.traeger if t.art == "platine" else t.werkstoff
+            stoff = (t.aufbau or projekt.aufbau).traeger if t.art == "platine" else t.werkstoff
             werte = (t.name, float(t.leistung), {"bild": "Wärmebild", "hand": "eingetragen"}.get(t.quelle, "") if t.leistung else "", ende, hoch, float(t.grenze), res,
                      stoff, t.anbindung if t.art == "bauteil" else "–", float(t.vias) if t.art == "bauteil" else np.nan)
             for s, w in enumerate(werte):

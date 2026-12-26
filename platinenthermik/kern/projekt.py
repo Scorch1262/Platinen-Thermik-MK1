@@ -16,7 +16,7 @@ from .step_lader import Rohmodell, oeffnen, speichern
 from .umgebung import Umgebung
 
 ENDUNG = ".thermik"
-FORMAT = 2                                   # 2: Kühlkörper oder Gehäuse in der Datei der Platine markiert, sonst wird weiter 1 geschrieben
+FORMAT = 3                                   # 3: mehrere Platinen, 2: Kühlkörper oder Gehäuse in der Datei der Platine markiert, sonst wird weiter 1 geschrieben
 
 
 class ProjektFehler(Exception):
@@ -48,6 +48,7 @@ class Projekt:
     bild: waermebild.Waermebild | None = None
     ecken: np.ndarray | None = None                  # Lage der Platinenecken im Bild
     seite: int = 1                                   # 1: Bild zeigt die Bestückungsseite, -1: die Rückseite
+    rahmen: int = -1                                 # Platine, um die der Rahmen im Wärmebild liegt, -1 = um alle
     gesamt: float = 0.0                              # bekannte Verlustleistung [W], 0 = unbekannt
     h_faktor: float = 1.0
     eigene: dict = field(default_factory=dict)       # Name -> Werkstoff
@@ -71,12 +72,13 @@ class Projekt:
 
 def _teil_dict(t: modell.Teil) -> dict:
     return dict(name=t.name, typ=t.typ, art=t.art, werkstoff=t.werkstoff, stoffe=t.stoffe, leistung=t.leistung, quelle=t.quelle, anbindung=t.anbindung,
-                grenze=t.grenze, vias=t.vias, aktiv=t.aktiv, nr=t.nr)
+                grenze=t.grenze, vias=t.vias, aktiv=t.aktiv, nr=t.nr,
+                aufbau=None if t.aufbau is None else asdict(t.aufbau))
 
 
 def sichern(p: Projekt, pfad: str):
     """Schreibt erst neben die Datei und tauscht dann, damit bei einem Fehler das alte Projekt erhalten bleibt."""
-    d = dict(format=FORMAT if any(e.aus_platine for e in p.anbau) else 1, programm="Platinen-Thermik-MK1", aufbau=asdict(p.aufbau), umgebung=p.umgebung.als_dict(), messung=p.messung.als_dict(),
+    d = dict(format=3 if p.platine and len(p.platine.bretter) > 1 else 2 if any(e.aus_platine for e in p.anbau) else 1, rahmen=p.rahmen, programm="Platinen-Thermik-MK1", aufbau=asdict(p.aufbau), umgebung=p.umgebung.als_dict(), messung=p.messung.als_dict(),
              messung_mit_kk=p.messung_mit_kk, leistung=p.leistung.als_dict(), ecken=None if p.ecken is None else np.asarray(p.ecken).tolist(), seite=p.seite,
              gesamt=p.gesamt, h_faktor=p.h_faktor, eigene={k: v.als_dict() for k, v in p.eigene.items()}, fuehler=[f.als_dict() for f in p.fuehler], dauer=p.dauer,
              betriebswarm=p.betriebswarm, genauigkeit=p.genauigkeit, stroemung=p.stroemung, einfuhren=[], zusatz=[_teil_dict(t) for t in p.zusatz], bild=None)
@@ -93,7 +95,8 @@ def sichern(p: Projekt, pfad: str):
                 d["einfuhren"].append(dict(datei=e.roh.datei, art=e.art, basis=e.basis.tolist(), versatz=e.versatz.tolist(), drehung=e.drehung.tolist(),
                                            kontakt=e.kontakt, teile=[_teil_dict(t) for t in e.teile],
                                            markiert=[t.nummern.tolist() for t in e.teile] if e.aus_platine else None,
-                                           schicht=e.teile[0].nummern.tolist() if e.art == "platine" else None))
+                                           schicht=e.teile[0].nummern.tolist() if e.art == "platine" else None,
+                                           bretter=[t.nummern.tolist() for t in e.bretter] if e.art == "platine" else None))
             for n, t in enumerate(p.zusatz):
                 np.savez(os.path.join(ordner, "z.npz"), dreiecke=t.dreiecke, volumen=t.volumen, farben=t.farben, koerper=t.koerper)
                 z.write(os.path.join(ordner, "z.npz"), f"zusatz/{n}.npz")
@@ -125,12 +128,13 @@ def _laden(pfad) -> Projekt:
         p = Projekt(aufbau=ws.Platinenaufbau(**d["aufbau"]), umgebung=Umgebung.aus_dict(d["umgebung"]), messung=Umgebung.aus_dict(d["messung"]),
                     messung_mit_kk=d["messung_mit_kk"], leistung=Kurve.aus_dict(d["leistung"]), seite=d["seite"], gesamt=d["gesamt"], h_faktor=d["h_faktor"],
                     eigene={k: ws.Werkstoff(**v) for k, v in d["eigene"].items()}, dauer=d["dauer"], betriebswarm=d["betriebswarm"],
-                    genauigkeit=d["genauigkeit"], stroemung=d["stroemung"])
+                    genauigkeit=d["genauigkeit"], stroemung=d["stroemung"], rahmen=d.get("rahmen", -1))
         nummern = {}
 
         def einstellen(t: modell.Teil, q: dict):
             for k in ("name", "typ", "werkstoff", "stoffe", "leistung", "quelle", "anbindung", "grenze", "vias", "aktiv"):
                 setattr(t, k, q[k])
+            t.aufbau = ws.Platinenaufbau(**q["aufbau"]) if q.get("aufbau") else None
             nummern[q["nr"]] = t.nr
 
         def npz(name) -> str:
@@ -146,7 +150,8 @@ def _laden(pfad) -> Projekt:
                 roh: Rohmodell = oeffnen(npz(f"netze/{n}.npz"), q["datei"])
                 if q["art"] == "platine":
                     ohne = [k for u in d["einfuhren"] for m in u.get("markiert") or () for k in m]
-                    e = modell.platine_einfuegen(roh, ohne, np.array(q["basis"]), q.get("schicht"))
+                    bretter = q.get("bretter") or ([q["schicht"]] if q.get("schicht") else None)
+                    e = modell.platine_einfuegen(roh, ohne, np.array(q["basis"]), bretter, alt=True)
                 else:
                     e, _ = modell.teil_einfuegen(roh, q["art"], p.platine)
             if len(e.teile) != len(q["teile"]):

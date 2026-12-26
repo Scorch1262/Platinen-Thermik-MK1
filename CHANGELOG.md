@@ -1,5 +1,20 @@
 # Änderungen
 
+## 1.3.0
+
+- Zwei oder mehr verbundene Platinen in einer STEP-Datei: gestapelt, nebeneinander, versetzt oder rechtwinklig gesteckt. Jede Platine hat eigenes Material und
+  Kupfer, Bauteile gehören zu ihrer Platine, und die Wärme fließt über die Stifte der Steckverbinder und den Luftspalt von einer zur anderen
+- Was als Platine zählt, lässt sich von Hand ändern: in der Auswahl unter „Art“ oder per Rechtsklick in der Bauteiltabelle
+- Behoben: Bei verbundenen Platinen galt nur die größte als Platine. Dadurch konnte die ganze Baugruppe kopfstehen, das Wärmebild lag auf der falschen Seite und
+  der Rahmen nur um eine Platine
+- Behoben: Nach dem Verschieben des Rahmens oder dem Wechsel der Seite blieb das Wärmebild in der 3D-Ansicht an der alten Stelle liegen
+- Behoben: Das Wärmebild lag auch auf Flächen, die unter einem anderen Teil verborgen sind. Es liegt jetzt nur dort, wohin die Kamera sieht, auch auf Kühlkörpern
+- Behoben: War eine Platine nur an einer Stelle warm, umfasste der automatische Rahmen bloß diesen Bereich statt der ganzen Platine
+- Das Programm erkennt an den Messpunkten und warmen Bauteilen, welche Seite das Bild zeigt. „Andere Seite“ wechselt, ohne dass der Rahmen im Bild verrutscht
+- Rahmen mit Griffen an Ecken und Kantenmitten, dazu der wirkliche Umriss jeder Platine mit Ausschnitten. Alle Griffe bleiben im sichtbaren Bereich
+- Zeigt das Bild die Rückseite, werden Bauteile auf der anderen Seite als Wärmequelle erkannt
+- Hinweis, wenn die Namen der Messpunkte nicht zur eingestellten Lage passen
+
 ## 1.2.0
 
 - Kühlkörper, die schon in der STEP-Datei der Platine stecken, lassen sich als solche markieren: per Klick in der 3D-Ansicht, in der Auswahl unter „Art“ oder

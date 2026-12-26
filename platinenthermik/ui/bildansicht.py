@@ -1,12 +1,14 @@
-"""Wärmebild mit Messpunkten und darübergelegter Platine. Die vier Ecken der Platine lassen sich mit der Maus zurechtziehen."""
+"""Wärmebild mit Messpunkten und darübergelegter Platine. Ecken und Kanten des Rahmens lassen sich mit der Maus zurechtziehen."""
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QInputDialog, QMenu, QSizePolicy, QWidget
 
 from ..kern import ausrichten, waermebild
+from ..kern.modell import sitzt_auf, teil_unter
+from ..kern.sicht import umrisslinien
 from ..kern.zahlen import z
 from . import theme
 
@@ -26,6 +28,7 @@ class Bildansicht(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.bild = self.platine = None
         self.teile, self.ecken, self.seite = [], None, 1
+        self.mit_kk = False                  # Kühlkörper war montiert und ist im Bild zu sehen
         self.palette_name = "Eisen"
         self.werkzeug = BEWEGEN
         self.umrisse, self.namen = True, False
@@ -34,11 +37,13 @@ class Bildansicht(QWidget):
         self.maus = None
         self.wahl = None                     # Nummer des Messpunkts
         self.rahmen = None
-        self._pix = None
+        self._pix = self._ausschnitt = None
 
     # ------------------------------------------------------------------ Inhalt
-    def setze(self, bild, platine=None, teile=(), ecken=None, seite=1):
+    def setze(self, bild, platine=None, teile=(), ecken=None, seite=1, mit_kk=False):
+        """platine: die Platine oder eine Liste von Platinen, um die der Rahmen liegt."""
         neu = bild is not self.bild
+        self.mit_kk = mit_kk
         self.bild, self.platine, self.teile = bild, platine, list(teile)
         self.ecken, self.seite = None if ecken is None else np.array(ecken, float), seite
         if neu:
@@ -54,19 +59,27 @@ class Bildansicht(QWidget):
         self.setCursor(Qt.CursorShape.CrossCursor if w != BEWEGEN else Qt.CursorShape.ArrowCursor)
 
     # ------------------------------------------------------------------ Koordinaten
+    def _feld(self):
+        """Ausschnitt in Bildpunkten: das ganze Bild und alle Ecken des Rahmens, damit man sie auch außerhalb des Bildes greifen kann."""
+        if self.griff is None or self._ausschnitt is None:                     # beim Ziehen bleibt der Maßstab stehen
+            b, h = self.bild.groesse
+            lo, hi = np.zeros(2), np.array([b, h], float)
+            if self.ecken is not None:
+                lo, hi = np.minimum(lo, np.maximum(self.ecken.min(0), [-b, -h])), np.maximum(hi, np.minimum(self.ecken.max(0), [2 * b, 2 * h]))
+            self._ausschnitt = lo, hi
+        return self._ausschnitt
+
     def _mass(self):
-        b, h = self.bild.groesse
-        return min(self.width() / b, self.height() / h) * 0.97 * self.zoom
+        lo, hi = self._feld()
+        return min(self.width() / (hi - lo)[0], self.height() / (hi - lo)[1]) * 0.95 * self.zoom
 
     def _nach(self, x, y) -> QPointF:
-        m = self._mass()
-        b, h = self.bild.groesse
-        return QPointF(self.width() / 2 + self.versatz.x() + (x - b / 2) * m, self.height() / 2 + self.versatz.y() + (y - h / 2) * m)
+        m, (cx, cy) = self._mass(), sum(self._feld()) / 2
+        return QPointF(self.width() / 2 + self.versatz.x() + (x - cx) * m, self.height() / 2 + self.versatz.y() + (y - cy) * m)
 
     def _von(self, p: QPointF):
-        m = self._mass()
-        b, h = self.bild.groesse
-        return (p.x() - self.width() / 2 - self.versatz.x()) / m + b / 2, (p.y() - self.height() / 2 - self.versatz.y()) / m + h / 2
+        m, (cx, cy) = self._mass(), sum(self._feld()) / 2
+        return (p.x() - self.width() / 2 - self.versatz.x()) / m + cx, (p.y() - self.height() / 2 - self.versatz.y()) / m + cy
 
     # ------------------------------------------------------------------ Zeichnen
     def _bildpixel(self):
@@ -103,13 +116,18 @@ class Bildansicht(QWidget):
 
     def _platine_malen(self, p):
         h = ausrichten.homographie(ausrichten.platinenecken(self.platine), self.ecken)
+        bretter = [t for t in self.teile if t.art == "platine"]
+        p.setPen(QPen(QColor(theme.TEAL), 1.4))
+        for t in bretter:                                                      # wirklicher Umriss jeder Platine, daran lässt sich gut ausrichten
+            k = umrisslinien(t, self.seite)
+            q = ausrichten.abbilden(h, k.reshape(-1, 2)).reshape(-1, 2, 2)
+            p.drawLines([QLineF(self._nach(*u), self._nach(*v)) for u, v in q])
         if self.umrisse:
             for t in self.teile:
-                if t.art != "bauteil" or not t.aktiv:
+                kk = t.art == "kuehlkoerper" and self.mit_kk
+                if not (t.art == "bauteil" or kk) or not t.aktiv or not kk and not sitzt_auf(t, bretter, self.seite):
                     continue
                 a, b = t.kasten
-                if (b[2] < 0.05) if self.seite > 0 else (a[2] > self.platine.kasten[0][2] - 0.05):
-                    continue
                 q = ausrichten.abbilden(h, [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]])
                 heiss = t.leistung > 0
                 p.setPen(QPen(QColor(theme.AMBER if heiss else "#C9D2DE"), 1.5 if heiss else 0.9))
@@ -122,6 +140,12 @@ class Bildansicht(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(theme.TEAL), 2))
         p.drawPolygon(QPolygonF(e))
+        for i in range(4):                                                     # Kantengriffe
+            m = (e[i] + e[(i + 1) % 4]) / 2
+            p.setPen(QPen(QColor(theme.DUNKEL_SCHRIFT), 1.2))
+            p.setBrush(QColor(theme.TEAL))
+            p.drawRect(QRectF(m.x() - 4.5, m.y() - 4.5, 9, 9))
+        p.setBrush(Qt.BrushStyle.NoBrush)
         for i, q in enumerate(e):
             p.setPen(QPen(QColor(theme.DUNKEL_SCHRIFT), 1.5))
             p.setBrush(QColor(theme.TEAL if i else theme.AMBER))            # die Ecke links unten der Platine ist gelb
@@ -178,6 +202,10 @@ class Bildansicht(QWidget):
                 q = self._nach(*e) - p
                 if q.x() ** 2 + q.y() ** 2 < 150:
                     return ("ecke", i)
+            for i in range(4):
+                q = self._nach(*(self.ecken[i] + self.ecken[(i + 1) % 4]) / 2) - p
+                if q.x() ** 2 + q.y() ** 2 < 110:
+                    return ("kante", i)
         for i, m in reversed(list(enumerate(self.bild.marken))):
             q = self._nach(*(self.bild.ort(m) if m.art == "spot" else ((m.x1 + m.x2) / 2, (m.y1 + m.y2) / 2))) - p
             if q.x() ** 2 + q.y() ** 2 < 150:
@@ -220,6 +248,8 @@ class Bildansicht(QWidget):
             art = self.griff[0]
             if art == "ecke":
                 self.ecken[self.griff[1]] += (x - u, y - v)
+            elif art == "kante":
+                self.ecken[[self.griff[1], (self.griff[1] + 1) % 4]] += (x - u, y - v)
             elif art == "alles":
                 self.ecken += (x - u, y - v)
             elif art == "marke":
@@ -242,7 +272,7 @@ class Bildansicht(QWidget):
         g, self.griff = self.griff, None
         if not g:
             return
-        if g[0] in ("ecke", "alles"):
+        if g[0] in ("ecke", "kante", "alles"):
             self.ecken_geaendert.emit()
         elif g[0] == "marke":
             self.marken_geaendert.emit()
@@ -293,7 +323,6 @@ class Bildansicht(QWidget):
             return
         name = self.bild.neuer_name()
         if self.ecken is not None and self.platine is not None:             # liegt dort ein Bauteil, bekommt der Punkt dessen Namen
-            from ..kern.modell import teil_unter
             q = ausrichten.Ausrichtung(self.ecken, self.platine, self.seite).auf_platine([[x, y]])[0]
             t = teil_unter(self.teile, *q, self.seite)
             if t is not None and t.name not in {m.name for m in self.bild.marken}:

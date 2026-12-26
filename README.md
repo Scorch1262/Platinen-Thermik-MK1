@@ -4,7 +4,7 @@ Lokales Programm für Windows und Mac, das simuliert, wie warm eine Platine wird
 Außentemperatur. Grundlage sind die STEP-Datei der Platine und ein Wärmebild mit benannten Messpunkten, zum Beispiel aus
 Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 
-**Version 1.2.0**
+**Version 1.3.0**
 
 ![Erwärmung im Gehäuse mit Luftströmung](docs/animation.gif)
 
@@ -12,7 +12,7 @@ Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 
 1. **Platine laden.** Aus der STEP-Datei erkennt es die Platine und alle Bauteile mit ihren Kennzeichen (U1, Q3, L1 …), egal wie die Platine im CAD liegt.
 2. **Wärmebild dazuladen.** Heißt ein Messpunkt wie ein Bauteil, richtet sich das Bild von selbst auf der Platine aus. Sonst hilft der Umriss der warmen Platine
-   oder du ziehst die vier Ecken zurecht.
+   oder du ziehst den Rahmen an Ecken und Kanten zurecht.
 3. **Verlustleistungen berechnen.** Aus dem Wärmebild rechnet das Programm zurück, wie viel Watt jedes Bauteil abgibt.
 4. **Kühlkörper und Gehäuse dazustellen**, Material und Umgebung wählen.
 5. **Simulieren**: Endzustand, Erwärmung über die Zeit, Luftströmung und Wärmefluss als Animation, Temperatur an jeder beliebigen Stelle.
@@ -25,13 +25,15 @@ Wärmebild-Studio MK1. Kein Browser, keine Cloud, keine Installation.
 - FR4, High-Tg, CEM, Polyimid, Rogers, Teflon, Alu- und Kupferkern, Keramik
 - Kupfer 18, 35, 70, 105, 140 oder 210 µm, 1 bis 10 Lagen, Flächenanteil je Seite, Durchkontaktierungen
 - Enthält die STEP-Datei Leiterbahnen, nimmt das Programm deren wirklichen Verlauf
+- Zwei oder mehr verbundene Platinen in einer Datei, jede mit eigenem Material und Kupfer (siehe unten)
 - STEP-Dateien mit mehreren Hundert MB, gelesen auf mehreren Prozessorkernen mit Fortschrittsanzeige und Abbrechen
 
 **Wärmebild**
 - Radiometrische FLIR-Bilder mit echten Temperaturen
 - Messpunkte aus Wärmebild-Studio MK1 oder direkt aus der Kamera, im Programm verschiebbar, umbenennbar und neu anlegbar
 - Gewöhnliche JPEG- und PNG-Bilder über die Farbskala: Palette erkennen oder Farbbalken markieren, Grenztemperaturen eintragen
-- Anzeige auf dem 3D-Modell: gemessen, nachgerechnet und die Abweichung dazwischen
+- Erkennt, ob das Bild die Ober- oder die Unterseite zeigt
+- Anzeige auf dem 3D-Modell: gemessen, nachgerechnet und die Abweichung dazwischen. Verdeckte Flächen bleiben grau
 
 > **Wichtig:** Wärmebild-Studio speichert die Messpunkte nicht im JPEG, sondern in der Datei `Bild.jpg.wbs.json` daneben. Beide Dateien müssen im selben Ordner
 > liegen, dann werden die Messpunkte automatisch übernommen.
@@ -77,6 +79,28 @@ Beim allerersten Start übersetzt das Programm im Hintergrund seine Rechenfunkti
 | Fühler setzen | **+ Messpunkt**, dann klicken. Bei eingeschaltetem **Schnitt** auch im Inneren und in der Luft |
 | Dateien öffnen | ins Fenster ziehen: STEP, Wärmebild, `.wbs.json`, `.thermik` |
 | Projekt neu / öffnen / speichern | `Strg+N` / `Strg+O` / `Strg+S` |
+
+### Wärmebild auf die Platine legen
+
+Nach dem Laden richtet sich das Bild selbst aus. Im Reiter **Wärmebild** lässt sich das prüfen und ändern:
+
+- Ecken und Kanten des Rahmens ziehen, bis die türkisen Platinenumrisse zum Bild passen. Das Kreuz in der Mitte verschiebt alles.
+- **Andere Seite** drücken, wenn das Bild seitenverkehrt auf dem Modell liegt. Der Rahmen bleibt dabei stehen. Dasselbe bewirkt links **Bild zeigt**.
+- **↻ 90°** dreht das Bild auf der Platine weiter.
+- Die Seite erkennt das Programm sicher, wenn mindestens drei Messpunkte wie ihre Bauteile heißen. Ohne Namen nimmt es im Zweifel die Oberseite.
+
+### Zwei verbundene Platinen
+
+Eine STEP-Datei darf mehrere Platinen enthalten: übereinander gesteckt, nebeneinander, in der Höhe versetzt oder rechtwinklig eingesteckt.
+
+- Links steht, wie viele Platinen erkannt wurden. Unter **Gilt für** die Platine wählen, für die Material und Kupfer eingestellt werden. Solange nichts anderes
+  eingestellt ist, gilt für alle der Aufbau der ersten Platine.
+- Der Rahmen im Wärmebild umfasst alle Platinen. Zeigt das Foto nur eine, diese unter **Rahmen um** wählen.
+- Die Wärme fließt durch die Stifte der Steckverbinder und durch den Luftspalt zwischen gestapelten Platinen. Sind die Stifte in der STEP-Datei nicht gezeichnet, rechnet das Programm mit 2 % Metall im Stecker.
+- Wurde eine Platine nicht erkannt oder ein Teil zu Unrecht dafür gehalten: Teil anklicken und rechts die **Art** ändern.
+- Von einer senkrecht stehenden Platine sieht die Kamera nur die Kante. Ihre Temperatur kommt dann allein aus der Rechnung.
+
+![Zwei gesteckte Platinen mit Wärmebild](docs/zwei-platinen.png)
 
 ### Kühlkörper, die schon in der Platinen-Datei stecken
 
@@ -132,6 +156,7 @@ Sichtfaktoren und die üblichen Fachformeln für den Wärmeübergang an die Luft
 | Aufheizkurve einer Platte über drei Zeitkonstanten | unter 1,2 % des Hubs |
 | Strahlung im Vakuum | unter 0,5 K |
 | Energiebilanz im Endzustand | unter 0,2 % |
+| Leitwert der Stifte zwischen zwei Platinen | unter 2 % |
 | Bekannte Leistungen aus dem Beispielbild zurückgerechnet | Summe unter 1 %, einzelne Bauteile meist unter 5 % |
 
 Das Beispielbild ist mit demselben Rechenmodell erzeugt, die letzte Zeile zeigt also den günstigsten Fall. **Ein Vergleich mit einer echten, vermessenen Platine
@@ -143,6 +168,8 @@ Was das Programm nicht kann:
 - Bauteile bestehen aus einem Ersatzwerkstoff für Gehäuse und Innenleben, nicht aus ihrem wirklichen Aufbau.
 - Die Luftströmung ist für Bild, Lufttemperatur und Gehäuseluft gedacht. Der Wärmeübergang außen kommt aus den Fachformeln, weil das Strömungsgitter die dünne
   Grenzschicht nicht auflöst, vor allem an waagrechten Flächen.
+- Im Spalt zwischen gestapelten Platinen rechnet das Programm mit Formeln für enge Kanäle, dazu mit Strahlung und Leitung quer durch die Luft. Aufsteigende
+  Warmluft einer Platine, die eine andere anbläst, ist nicht erfasst.
 - Zulässige Temperaturen sind Richtwerte. Maßgeblich ist immer das Datenblatt.
 
 ## exe und Mac-App bauen (GitHub Actions)
@@ -177,6 +204,7 @@ platinenthermik/
           umgebung, stroemung       Wärmeübergang an die Luft, Luftströmung
           flir, waermebild          Wärmebilder und Messpunkte
           ausrichten, quellen       Bild auf die Platine legen, Leistungen zurückrechnen
+          sicht                     verdeckte Flächen und Umrisse der Platinen
           rechnung, projekt         Ablauf der Simulation, Projektdatei
           werkstoffe, kurve         Werkstoffdaten, Verläufe über die Zeit
   ui/     fenster, ansicht3d, bildansicht, bauteiltabelle, diagramm, kurveneditor, video, bericht

@@ -17,6 +17,7 @@ from .mehrgitter import Mehrgitter, loese
 from .umgebung import AUFLAGEN, G, PR, SIGMA, Umgebung, h_frei, h_kanal, h_kanal_frei, h_platte, stoffwerte
 
 RHO_LUFT, C_LUFT = 1.15, 1007.0
+K_STIFT = 110.0                              # W/(m K), Messing und Bronze in Steckverbindern
 
 
 class Abbruch(Exception):
@@ -211,31 +212,64 @@ class Waermenetz:
         self._platine(dx, dy, dz)
 
     def _platine(self, dx, dy, dz):
-        """Kupferlagen, Isolierschicht und Durchkontaktierungen in die Platinenzellen einarbeiten."""
-        g, a = self.g, self.aufbau
-        p = next(n for n, t in enumerate(self.teile) if t.art == "platine")
-        m = self.teil == p
-        if not m.any():
-            raise ValueError("Die Platine liegt nicht im Rechengitter.")
-        self.brett = p
+        """Kupferlagen, Isolierschicht und Durchkontaktierungen in die Platinenzellen einarbeiten, für jede Platine mit ihrem eigenen Aufbau."""
+        self.bretter = [n for n, t in enumerate(self.teile) if t.art == "platine"]
+        self.brett = self.bretter[0]
+        self.platine_oben, self.platine_unten = np.zeros(self.n, bool), np.zeros(self.n, bool)
+        self.kupfer_aus_datei = False
+        for n in self.bretter:
+            m = self.teil == n
+            if not m.any():
+                if n == self.brett:
+                    raise ValueError("Die Platine liegt nicht im Rechengitter.")
+                continue
+            t, lagen = self.teile[n], np.unique(self.zelle[m, 2])
+            if (t.normale is None or abs(t.normale[2]) > 0.99) and len(lagen) > 1:
+                self._platine_liegend(n, m, dx, dy, dz)
+            else:
+                self._platine_geneigt(n, m, dz)
+
+    def aufbau_von(self, n) -> ws.Platinenaufbau:
+        return self.teile[n].aufbau or self.aufbau
+
+    def _platine_geneigt(self, n, m, dz):
+        """Senkrecht oder schräg stehende Platine: Kupfer und Träger als ein Stoff, der längs gut und quer schlecht leitet."""
+        a, t = self.aufbau_von(n), self.teile[n]
+        w = self.stoffe[a.traeger]
+        g, metall = t.kasten, ws.METALLKERN.get(a.traeger, (0.0, 1.0))
+        dicke = max(float(np.abs(t.normale) @ (g[1] - g[0])) if np.abs(t.normale).max() > 0.99 else float(2 * t.volumen.sum() / self._oberflaeche(n)), 0.1) * 1e-3
+        cu = (a.kupfer_um * (a.deckung_oben + (a.deckung_unten if a.lagen >= 2 else 0)) + max(a.lagen - 2, 0) * a.kupfer_innen_um * a.deckung_innen) * 1e-6
+        laengs = w.k + cu * ws.K_KUPFER / dicke
+        quer = dicke / (dicke / (w.quer + (0 if metall[0] else a.via_leitwert)) + metall[0] / metall[1])
+        q = t.normale**2
+        kx, ky, kz = laengs * (1 - q) + quer * q
+        self.kx[m], self.ky[m] = kx, ky
+        self.rauf[m] = self.runter[m] = (dz[self.zelle[:, 2]] / (2 * kz))[m]
+        self.cap[m] += (cu * ws.RHO_KUPFER * ws.C_KUPFER / dicke * self.vol)[m]
+
+    def _oberflaeche(self, n) -> float:
+        return sum(k.flaeche for k in self.g.koerper if k.teil == n) * 1e6 or 1.0
+
+    def _platine_liegend(self, n, m, dx, dy, dz):
+        g, a = self.g, self.aufbau_von(n)
         w = self.stoffe[a.traeger]
         i, j, k = self.zelle.T
-        zm = g.mitten()[2][k]
-        aussen = min(0.25e-3, g.dicke / 3)
-        oben, unten = m & (zm > -aussen), m & (zm < -g.dicke + aussen)
+        zu, zo = (q[2] * 1e-3 for q in self.teile[n].kasten)
+        dicke = zo - zu
+        # Die Kupferlagen stecken in der obersten und untersten Zellschicht der Platine. Linien einer zweiten Platine können sie dünner machen
+        oben, unten = m & (k == k[m].max()), m & (k == k[m].min())
         kern = m & ~oben & ~unten
         i_dick, i_k = ws.METALLKERN.get(a.traeger, (0.0, 1.0))
         metall = i_dick > 0
-        cu_o = a.kupfer_um * 1e-6 * (a.deckung_oben if True else 0)
+        cu_o = a.kupfer_um * 1e-6 * a.deckung_oben
         cu_u = a.kupfer_um * 1e-6 * a.deckung_unten if a.lagen >= 2 else 0.0
         do, du = np.full(self.n, cu_o), np.full(self.n, cu_u)
-        self.kupfer_aus_datei = False
         for t in self.teile:                               # Leiterbahnen aus der STEP-Datei ersetzen den Pauschalwert
-            if t.art != "kupfer" or not t.aktiv or not len(t.dreiecke):
+            if t.art != "kupfer" or not t.aktiv or not len(t.dreiecke) or self.bretter[min(t.brett, len(self.bretter) - 1)] != n:
                 continue
             d = t.dreiecke * 1e-3
-            zo = d[:, :, 2].min(1)
-            for ziel, wahl in ((do, zo > -0.25 * g.dicke), (du, zo < -0.75 * g.dicke)):
+            z0 = d[:, :, 2].min(1) - zo
+            for ziel, wahl in ((do, z0 > -0.25 * dicke), (du, z0 < -0.75 * dicke)):
                 if wahl.sum() < 4:
                     continue
                 bild = abdeckung(d[wahl], g.x, g.y)
@@ -244,8 +278,8 @@ class Waermenetz:
                     self.kupfer_aus_datei = True
         dzz = dz[k]
         k_quer = np.full(self.n, w.quer + (0 if metall else a.via_leitwert))
-        for nr, t in enumerate(self.teile):                # Thermovias unter einzelnen Bauteilen
-            if t.vias and t.art == "bauteil" and not metall:
+        for t in self.teile:                               # Thermovias unter einzelnen Bauteilen
+            if t.vias and t.art == "bauteil" and not metall and self.bretter[min(t.brett, len(self.bretter) - 1)] == n:
                 (x0, y0, _), (x1, y1, _) = (q * 1e-3 for q in t.kasten)
                 xm, ym, _ = g.mitten()
                 f = (xm[i] >= x0) & (xm[i] <= x1) & (ym[j] >= y0) & (ym[j] <= y1)
@@ -254,8 +288,8 @@ class Waermenetz:
             k_fl = (cu * ws.K_KUPFER + (0 if metall else np.maximum(dzz - cu, 0) * w.k)) / dzz
             self.kx[lage] = self.ky[lage] = np.maximum(k_fl, 1e-3)[lage]
         innen = max(a.lagen - 2, 0) * a.kupfer_innen_um * 1e-6 * a.deckung_innen
-        kernhoehe = max(g.dicke - 2 * aussen, 1e-6)
-        k_kern = w.k * (g.dicke / kernhoehe if metall else 1.0) + innen * ws.K_KUPFER / kernhoehe
+        kernhoehe = max(dicke - dz[k[m].max()] - dz[k[m].min()], 1e-6)
+        k_kern = w.k * (dicke / kernhoehe if metall else 1.0) + innen * ws.K_KUPFER / kernhoehe
         self.kx[kern] = self.ky[kern] = k_kern
         # Außenlagen: Der Rechenpunkt liegt in der Kupferebene, also außen in der Zelle
         voll = dzz / k_quer + (i_dick / i_k if metall else 0)
@@ -266,7 +300,8 @@ class Waermenetz:
         self.cap[oben] += (do * rc_cu / dzz * self.vol)[oben]
         self.cap[unten] += (du * rc_cu / dzz * self.vol)[unten]
         self.cap[kern] += innen * rc_cu / kernhoehe * self.vol[kern]
-        self.platine_oben, self.platine_unten = oben, unten
+        self.platine_oben |= oben
+        self.platine_unten |= unten
 
     def _kontakte(self, kontakte):
         n = len(self.teile)
@@ -293,8 +328,99 @@ class Waermenetz:
         gross = 3 * self.n
         a, b, w, l = np.empty(gross, np.int32), np.empty(gross, np.int32), np.empty(gross), np.empty(gross, np.bool_)  # noqa: E741
         n = _kopplungen(self.idx, np.maximum(self.teil, 0), self.luft, self.kx, self.ky, self.rauf, self.runter, *g.breiten(), self.kontakt, a, b, w, l)
-        self.ka, self.kb, self.kg, self.kl = a[:n].copy(), b[:n].copy(), w[:n].copy(), l[:n].copy()
+        self._nachbarn = n                                 # so viele Kopplungen verbinden Nachbarzellen, danach kommen die Steckverbinder
+        va, vb, vg = self._verbindungen()
+        self.ka, self.kb = np.concatenate([a[:n], va]).astype(np.int32), np.concatenate([b[:n], vb]).astype(np.int32)
+        self.kg, self.kl = np.concatenate([w[:n], vg]), np.concatenate([l[:n], np.zeros(len(va), bool)])
         self._matrix = None
+
+    def _verbindungen(self):
+        """Wärmeweg von Platine zu Platine: über die Metallstifte der Steckverbinder und quer durch den Spalt zwischen gestapelten Platinen.
+
+        Die Stifte sind dünner als eine Gitterzelle. Ihr Leitwert k·A/L kommt deshalb als direkte Kopplung zwischen den Platinen dazu.
+        """
+        aus = [], [], []
+        self.stege = []                                    # (Platine, Platine, Leitwert W/K) zum Nachlesen und Prüfen
+        if len(self.bretter) > 1:
+            kasten = [t.kasten for t in self.teile]
+            teile = [n for n, t in enumerate(self.teile) if t.art == "bauteil" and t.aktiv]
+            nah = lambda p, q, w=0.35: bool((np.maximum(kasten[p][0], kasten[q][0]) - np.minimum(kasten[p][1], kasten[q][1]) < w).all())      # noqa: E731
+            an = {b: [n for n in teile if nah(n, b)] for b in self.bretter}
+            for x, p in enumerate(self.bretter):
+                for q in self.bretter[x + 1:]:
+                    wege = [(n,) for n in an[p] if n in an[q]]
+                    schon = {n for w in wege for n in w}
+                    wege += [(n, m) for n in an[p] for m in an[q] if n not in schon and m not in schon and nah(n, m)]      # Stift- und Buchsenleiste
+                    summe = 0.0
+                    for w in wege:
+                        summe += self._steg(p, q, w, kasten, aus)
+                    if wege:
+                        self.stege.append((p, q, summe))
+            self._spalt(aus)
+        return tuple(np.concatenate(a) if a else np.zeros(0) for a in aus)
+
+    def _spalt(self, aus):
+        """Strahlung und Leitung durch die Luft zwischen zwei Flächen, die sich über einen Spalt bis 30 mm gegenüberliegen und zu verschiedenen Platinen gehören."""
+        g, brett = self.g, np.array([t.brett if t.art in ("platine", "bauteil", "kupfer") else -1 for t in self.teile])
+        fest = self.idx >= 0
+        nz = g.form[2]
+        weiter = np.where(fest, np.arange(nz), nz)
+        weiter = np.minimum.accumulate(weiter[:, :, ::-1], 2)[:, :, ::-1]                   # nächste feste Zelle ab hier nach oben
+        i, j, k = np.nonzero(fest[:, :, :-1] & ~fest[:, :, 1:] & (weiter[:, :, 1:] < nz))
+        o = weiter[i, j, k + 1]
+        a, b = self.idx[i, j, k], self.idx[i, j, o]
+        weite = g.z[o] - g.z[k + 1]
+        ba, bb = brett[np.maximum(self.teil[a], 0)], brett[np.maximum(self.teil[b], 0)]
+        ok = ~self.luft[a] & ~self.luft[b] & (ba >= 0) & (bb >= 0) & (ba != bb) & (weite < 0.03) & (weite > 1e-5)
+        a, b, i, j, weite = a[ok], b[ok], i[ok], j[ok], weite[ok]
+        if not len(a) or self.u.ort == "wasser":
+            return
+        flaeche = (g.x[i + 1] - g.x[i]) * (g.y[j + 1] - g.y[j])
+        blick = 1 / (1 + 2 * weite / max(float(flaeche.sum()) ** 0.5, 1e-3))                 # was nicht seitlich hinausgeht (parallele Platten)
+        strahlung = 4 * SIGMA * 330.0**3 * blick / (1 / np.maximum(self.eps[a], 0.03) + 1 / np.maximum(self.eps[b], 0.03) - 1)
+        luft = 0.0 if self.u.ort == "vakuum" or self.u.ort == "luftstrom" and self.u.tempo > 0.05 else 0.027 / np.maximum(weite, 2e-4)
+        aus[0].append(a)
+        aus[1].append(b)
+        aus[2].append(flaeche * (strahlung + luft))
+
+    def _steg(self, p, q, weg, kasten, aus) -> float:
+        ka, kb = kasten[p], kasten[q]
+        luecke = np.maximum(np.maximum(ka[0], kb[0]) - np.minimum(ka[1], kb[1]), 0)          # Abstand der Platinen je Achse [mm]
+        lo, hi = np.min([kasten[n][0] for n in weg], 0), np.max([kasten[n][1] for n in weg], 0)
+        metall, voll, ml, mh = 0.0, 0.0, np.full(3, np.inf), np.full(3, -np.inf)
+        for n in weg:
+            t = self.teile[n]
+            voll += float(t.volumen.sum())
+            stift = np.array([t.stoff(i).startswith("Anschlussbein") for i in range(len(t.volumen))])
+            if stift.any():
+                metall += float(t.volumen[stift].sum())
+                d = t.dreiecke[stift[t.koerper]]
+                ml, mh = np.minimum(ml, d.min((0, 1))), np.maximum(mh, d.max((0, 1)))
+        quer = int(np.argmax(luecke)) if luecke.max() > 0.3 else int(np.argmin(hi - lo))      # Richtung von Platine zu Platine
+        abstand = float(np.linalg.norm(luecke))
+        if metall > 0.004 * voll:                          # Querschnitt aus dem Volumen der Stifte, Weg von Lötstelle zu Lötstelle
+            lang = max(float((mh - ml)[quer]), abstand, 1.0)
+            weglaenge = max((abstand + lang) / 2, 1.0)
+        else:                                              # ohne gezeichnete Stifte: übliche Steckverbinder bestehen zu wenigen Prozent aus Metall
+            metall = 0.02 * voll
+            lang = weglaenge = max(float((hi - lo)[quer]), abstand, 1.0)
+        leitwert = K_STIFT * metall * 1e-3 / (lang * weglaenge)       # k A / L, Volumen in mm³ und Längen in mm
+        zellen = []
+        for b in (p, q):
+            c = np.flatnonzero(self.teil == b)
+            m = np.stack([a[self.zelle[c, e]] for e, a in enumerate(self.g.mitten())], 1) * 1e3
+            weit = np.maximum(np.maximum(lo - m, m - hi), 0).sum(1)
+            zellen.append(c[weit <= weit.min() + 1.0])
+        achse = int(np.argmax(hi - lo))
+        zahl = min(48, *map(len, zellen))
+        paar = []
+        for c in zellen:                                   # entlang des Steckers gleichmäßig verteilen
+            c = c[np.argsort(self.zelle[c, achse], kind="stable")]
+            paar.append(c[(2 * np.arange(zahl) + 1) * len(c) // max(2 * zahl, 1)])
+        aus[0].append(paar[0])
+        aus[1].append(paar[1])
+        aus[2].append(np.full(zahl, leitwert / max(zahl, 1)))
+        return leitwert
 
     def _matrix_bauen(self):
         """Dünnbesetzte Matrix der Wärmeleitung; der Platz der Diagonale wird gemerkt, damit Übergänge schnell dazukommen."""
@@ -387,11 +513,10 @@ class Waermenetz:
         for t in self.teile:
             a, b = t.kasten
             kasten.append((b - a) * 1e-3)
-        brett = kasten[self.brett]
         lf, lw = np.empty(len(self.teile)), np.empty(len(self.teile))
         lh = np.empty((len(self.teile), 3))
         for n, t in enumerate(self.teile):
-            q = brett if t.art in ("bauteil", "platine", "kupfer") else kasten[n]
+            q = kasten[self.bretter[min(t.brett, len(self.bretter) - 1)]] if t.art in ("bauteil", "platine", "kupfer") else kasten[n]
             q = np.maximum(q, 1e-3)
             lf[n] = max(float(q @ np.abs(auf)), 0.004)
             lw[n] = max(float(q @ np.abs(wr)), 0.004)
@@ -545,14 +670,17 @@ class Waermenetz:
         t = self.teile[nr]
         gr = t.volumen.max() if len(t.volumen) else 0
         haupt = [n for n, k in enumerate(self.g.koerper) if k.teil == nr and t.volumen[k.nr] >= 0.35 * gr]
-        c = np.flatnonzero(np.isin(self.nummer, haupt)) if t.art != "platine" else np.flatnonzero(self.platine_oben | self.platine_unten)
+        c = np.flatnonzero(np.isin(self.nummer, haupt)) if t.art != "platine" else np.flatnonzero((self.platine_oben | self.platine_unten) & (self.teil == nr))
         if not len(c):
             c = np.flatnonzero(self.teil == nr)
         if not len(c):
             (x0, y0, z0), (x1, y1, z1) = (q * 1e-3 for q in t.kasten)
             xm, ym, _ = self.g.mitten()
-            seite = self.platine_oben if (z0 + z1) / 2 > -self.g.dicke / 2 else self.platine_unten
-            alle = np.flatnonzero(seite)
+            b = self.bretter[min(t.brett, len(self.bretter) - 1)]
+            c0, c1 = (q[2] * 1e-3 for q in self.teile[b].kasten)
+            alle = np.flatnonzero((self.platine_oben if (z0 + z1) / 2 > (c0 + c1) / 2 else self.platine_unten) & (self.teil == b))
+            alle = alle if len(alle) else np.flatnonzero(self.teil == b)
+            alle = alle if len(alle) else np.flatnonzero(self.platine_oben)
             i, j, _ = self.zelle[alle].T
             d = np.maximum(np.abs(xm[i] - (x0 + x1) / 2) - (x1 - x0) / 2, 0) + np.maximum(np.abs(ym[j] - (y0 + y1) / 2) - (y1 - y0) / 2, 0)
             c = alle[d <= d.min() + 1e-9]
@@ -690,7 +818,8 @@ class Waermenetz:
 
     def fluss(self, t) -> np.ndarray:
         """Wärmestromdichte je Zelle [W/m²] als Vektor (n, 3)."""
-        return _fluss(self.n, self.ka, self.kb, self._wirksame_leitwerte(), self.zelle, *self.g.breiten(), t)
+        n = self._nachbarn
+        return _fluss(self.n, self.ka[:n], self.kb[:n], self._wirksame_leitwerte()[:n], self.zelle, *self.g.breiten(), t)
 
     def _wirksame_leitwerte(self):
         g = self.kg
